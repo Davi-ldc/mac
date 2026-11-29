@@ -3,8 +3,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Sends ⌘V to `app` once it is in front, since the keystroke goes to whatever is; after a
-/// second without it coming forward the paste is dropped.
+/// Sends `app` its paste keystroke (DKPasteModifier) once it is in front, since the keystroke
+/// goes to whatever is; after a second without it coming forward the paste is dropped.
 void DKPasteInto(NSRunningApplication *app);
 
 NS_ASSUME_NONNULL_END

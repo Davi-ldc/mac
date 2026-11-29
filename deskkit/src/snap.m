@@ -6,7 +6,7 @@
 #import "hotkey.h"
 #import "windows.h"
 
-typedef enum { Tile, MaximizeHeight, Center, Larger, Smaller, Restore, NextDisplay, PreviousDisplay } Kind;
+typedef enum { Tile, MaximizeHeight, Center, Larger, Smaller, Restore, NextDisplay, PreviousDisplay, FullScreen } Kind;
 
 typedef struct {
     const char *name;
@@ -43,6 +43,7 @@ static const Action kActions[] = {
     {"restore", kVK_Delete, kCtrlOpt, .kind = Restore},
     {"nextDisplay", kVK_RightArrow, kCtrlOpt | cmdKey, .kind = NextDisplay},
     {"previousDisplay", kVK_LeftArrow, kCtrlOpt | cmdKey, .kind = PreviousDisplay},
+    {"fullScreen", kVK_ANSI_H, kCtrlOpt, .kind = FullScreen},
 };
 static const size_t kActionCount = sizeof kActions / sizeof *kActions;
 
@@ -172,9 +173,30 @@ static void SetFrame(AXUIElementRef window, CGRect from, CGRect to) {
         Set(window, kAXSizeAttribute, kAXValueTypeCGSize, &to.size);
 }
 
+/// Toggles native macOS Full Screen on `window`, falling back to its green button when
+/// AXFullScreen is not directly settable.
+static void ToggleFullScreen(AXUIElementRef window) {
+    CFTypeRef current = NULL;
+    BOOL full = AXUIElementCopyAttributeValue(window, CFSTR("AXFullScreen"), &current) == kAXErrorSuccess &&
+                current && CFEqual(current, kCFBooleanTrue);
+    if (current) CFRelease(current);
+    if (AXUIElementSetAttributeValue(window, CFSTR("AXFullScreen"), full ? kCFBooleanFalse : kCFBooleanTrue) == kAXErrorSuccess)
+        return;
+    CFTypeRef button = NULL;
+    if (AXUIElementCopyAttributeValue(window, kAXFullScreenButtonAttribute, &button) == kAXErrorSuccess &&
+        button && CFGetTypeID(button) == AXUIElementGetTypeID())
+        AXUIElementPerformAction((AXUIElementRef)button, kAXPressAction);
+    if (button) CFRelease(button);
+}
+
 static void Perform(const Action *action) {
     AXUIElementRef window = DKCopyFocusedWindow(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
     if (!window) return;
+    if (action->kind == FullScreen) {
+        ToggleFullScreen(window);
+        CFRelease(window);
+        return;
+    }
     CGRect frame = Frame(window), target;
     switch (action->kind) {
     case Restore: target = DKSnapRecall(window); break;

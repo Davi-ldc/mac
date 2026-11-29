@@ -1,7 +1,11 @@
 // Owns `deskkit --selftest`: checks of the parts that run without a screen or keyboard.
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
+#import <errno.h>
 #import <mach/mach.h>
+#import <signal.h>
+#import <sys/wait.h>
+#import <unistd.h>
 
 #import "calculator.h"
 #import "clipboard.h"
@@ -404,6 +408,12 @@ static void TestImagePaste(void) {
     [board clearContents];
     [board setString:@"text" forType:NSPasteboardTypeString];
     Expect(!DKPasteboardHoldsOnlyImage(board), "text keeps cmd+v");
+    Expect(DKPasteModifier(@"com.mitchellh.ghostty", board) == kCGEventFlagMaskCommand, "which is also what the history sends Ghostty for text");
+    [board clearContents];
+    [board setData:TinyImage(NSBitmapImageFileTypePNG) forType:NSPasteboardTypePNG];
+    [board setData:[NSData data] forType:@"local.deskkit.restored"];
+    Expect(DKPasteModifier(@"com.mitchellh.ghostty", board) == kCGEventFlagMaskControl, "an image put back by the history goes to Ghostty as ctrl+v");
+    Expect(DKPasteModifier(@"com.apple.Notes", board) == kCGEventFlagMaskCommand, "and to any other app as cmd+v");
     [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     [board releaseGlobally];
 }
@@ -696,6 +706,7 @@ static void TestSnapping(void) {
     };
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++)
         Expect(CGRectEqualToRect(DKSnapTarget(@(cases[i].action), window, visible), cases[i].target), cases[i].action);
+    Expect(CGRectIsNull(DKSnapTarget(@"fullScreen", window, visible)), "fullScreen has no frame target");
     Expect(CGRectIsNull(DKSnapTarget(@"nonsense", window, visible)), "unknown action");
 
     // Each shortcut gets its own reference to the window, as `again` is to `first`.
@@ -837,6 +848,56 @@ static void TestCalculator(void) {
     Expect(highlighted.count == 3, "calculator: numbers and percent signs are highlighted, words are not");
 }
 
+static void TestTerminateProcessTree(void) {
+    int fds[2];
+    Expect(pipe(fds) == 0, "process tree test pipe created");
+    pid_t child = fork();
+    if (child == 0) {
+        close(fds[0]);
+        setsid();
+        signal(SIGHUP, SIG_IGN);
+        pid_t grand = fork();
+        if (grand == 0) {
+            close(fds[1]);
+            signal(SIGHUP, SIG_IGN);
+            signal(SIGTERM, SIG_IGN);
+            for (;;) pause();
+        }
+        (void)write(fds[1], &grand, sizeof(grand));
+        close(fds[1]);
+        for (;;) pause();
+    }
+    close(fds[1]);
+    pid_t grand = 0;
+    ssize_t got = read(fds[0], &grand, sizeof(grand));
+    close(fds[0]);
+    Expect(child > 0 && got == (ssize_t)sizeof(grand) && grand > 0, "child and grandchild started");
+
+    BOOL ok = DKTerminateProcessTree(child);
+    int status = 0;
+    pid_t reaped = waitpid(child, &status, 0);
+    // Give launchd a moment to reap the orphaned grandchild if needed, then verify it is gone.
+    BOOL grandGone = (kill(grand, 0) < 0 && errno == ESRCH);
+    for (int i = 0; !grandGone && i < 20; i++) {
+        usleep(10000);
+        grandGone = (kill(grand, 0) < 0 && errno == ESRCH);
+    }
+    Expect(ok && reaped == child && grandGone,
+           "terminating a process tree kills both the root and grandchildren ignoring SIGHUP/SIGTERM");
+    if (!grandGone) kill(grand, SIGKILL);
+    Expect(!DKTerminateProcessTree(getpid()), "refuses to terminate its own PID");
+}
+
+static void TestSoundboard(void) {
+    Expect(DKSoundboardMatchesKey(kVK_ANSI_L, kCGEventFlagMaskSecondaryFn), "fn+l matches soundboard trigger");
+    Expect(!DKSoundboardMatchesKey(kVK_ANSI_L, 0), "plain l does not trigger soundboard");
+    Expect(!DKSoundboardMatchesKey(kVK_ANSI_L, kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskCommand),
+           "fn+cmd+l does not trigger soundboard");
+    Expect(!DKSoundboardMatchesKey(kVK_ANSI_L, kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskShift),
+           "fn+shift+l does not trigger soundboard");
+    Expect(!DKSoundboardMatchesKey(kVK_ANSI_K, kCGEventFlagMaskSecondaryFn), "fn+k does not trigger soundboard");
+}
+
 int DKSelfTest(void) {
     // Usage counts and quicklinks go to a scratch folder, away from the user's.
     NSString *home = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
@@ -852,6 +913,8 @@ int DKSelfTest(void) {
     TestEditingKeys();
     TestListUpdates();
     TestImagePaste();
+    TestTerminateProcessTree();
+    TestSoundboard();
     TestPreview();
     TestDetailDrawing();
     TestQuicklinkURLs();

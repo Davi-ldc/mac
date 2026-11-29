@@ -1,0 +1,58 @@
+{
+  "split_dirs": ["ui"],
+  "layers": [
+    "theme",
+    "model",
+    "store",
+    "auth",
+    "net",
+    "connect",
+    "audio",
+    "render",
+    "ui/kit",
+    "ui/sidebar",
+    "ui/home",
+    "ui/library",
+    "ui/detail",
+    "ui/search",
+    "ui/player",
+    "ui/auth",
+    "ui/prefs",
+    "ui/shell",
+    "app"
+  ],
+  "allowed_deps": {
+    "theme": [],
+    "model": [],
+    "store": ["model"],
+    "auth": ["model"],
+    "net": ["model", "store", "auth"],
+    "connect": ["model", "store", "auth", "net"],
+    "audio": ["model", "store", "auth", "net", "connect"],
+    "render": ["theme", "model", "store", "net"],
+    "ui/kit": ["theme", "model", "store", "auth", "net", "connect", "audio", "render"],
+    "ui/sidebar": ["theme", "model", "store", "render", "ui/kit"],
+    "ui/home": ["theme", "model", "store", "render", "ui/kit"],
+    "ui/library": ["theme", "model", "store", "render", "ui/kit"],
+    "ui/detail": ["theme", "model", "store", "render", "ui/kit"],
+    "ui/search": ["theme", "model", "store", "net", "render", "ui/kit"],
+    "ui/player": ["theme", "model", "store", "connect", "audio", "render", "ui/kit"],
+    "ui/auth": ["theme", "model", "auth", "render", "ui/kit"],
+    "ui/prefs": ["theme", "model", "store", "auth", "audio", "render", "ui/kit"],
+    "ui/shell": [
+      "theme", "model", "store", "auth", "net", "connect", "audio", "render", "ui/kit",
+      "ui/sidebar", "ui/home", "ui/library", "ui/detail", "ui/search", "ui/player", "ui/auth", "ui/prefs"
+    ],
+    "app": [
+      "theme", "model", "store", "auth", "net", "connect", "audio", "render", "ui/kit",
+      "ui/sidebar", "ui/home", "ui/library", "ui/detail", "ui/search", "ui/player", "ui/auth", "ui/prefs",
+      "ui/shell"
+    ]
+  },
+  "global_forbidden_system": ["SwiftUI"],
+  "forbidden_system": {
+    "theme": ["AppKit", "Cocoa", "SwiftUI", "AVFoundation", "MediaPlayer"],
+    "model": ["AppKit", "Cocoa", "SwiftUI", "AVFoundation", "MediaPlayer"],
+    "store": ["AppKit", "Cocoa", "SwiftUI", "AVFoundation", "MediaPlayer"]
+  }
+}

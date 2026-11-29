@@ -16,7 +16,8 @@ void DKStartClaudeShortcut(void);
 /// What the shortcut does, in a new tab of Ghostty's front window or in a new window when
 /// there is none. The arguments are appended to the claude command. NO when Ghostty refuses.
 BOOL DKOpenClaude(NSString *arguments);
-/// In Ghostty, cmd+q only quits when held, and cmd+v pastes a copied image.
+/// In Ghostty, cmd+q only quits when held, cmd+v pastes a copied image, and cmd+e closes
+/// the focused terminal permanently without keeping it on the undo stack.
 void DKStartGhostty(void);
 /// Closing the last window of a Dock app quits it.
 void DKStartLastWindowRule(void);
@@ -26,6 +27,12 @@ void DKStartRefocus(void);
 void DKStartScreenshotCopy(void);
 /// Rectangle's shortcuts for moving and resizing windows.
 void DKStartSnapping(void);
+/// ctrl+option+cmd with the right shift sleeps the Mac, also while `pmset disablesleep` is on.
+void DKStartSleepShortcut(void);
+/// fn+l toggles playback of the soundboard clip without typing 'l'.
+void DKStartSoundboard(void);
+/// True when a keyDown matches the fn+l soundboard trigger (fn + L with no other modifiers).
+BOOL DKSoundboardMatchesKey(int64_t keyCode, CGEventFlags flags);
 
 /// Opens one launcher screen ("launcher", "quicklinks", "create", "history" or "actions"),
 /// with a query after a colon typed into its search field ("launcher:c"), behind other
@@ -39,6 +46,14 @@ int DKPrintRanking(NSString *query, NSUInteger count);
 /// True when the pasteboard holds an image and no text, which is when Ghostty gets cmd+v as
 /// ctrl+v: Claude Code reads clipboard images on ctrl+v.
 BOOL DKPasteboardHoldsOnlyImage(NSPasteboard *pasteboard);
+/// The modifier that makes V paste what the pasteboard holds into the app with this bundle
+/// identifier: control for an image without text into Ghostty, command everywhere else.
+CGEventFlags DKPasteModifier(NSString *_Nullable bundleIdentifier, NSPasteboard *pasteboard);
+
+/// Terminates user-owned processes in the subtree rooted at `rootPID` (deepest descendants
+/// first, escalating SIGHUP -> SIGTERM -> SIGKILL). Returns YES when all targeted processes
+/// have exited.
+BOOL DKTerminateProcessTree(pid_t rootPID);
 
 /// Target frame of a snapping action in Accessibility coordinates (origin at the top
 /// left of the primary screen); CGRectNull for an unknown action.

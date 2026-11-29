@@ -82,6 +82,21 @@ fi
 # A weekly rebuild is too heavy to start off battery; launchd tries again next week.
 "$HERE/powerguard.sh" --check || { echo "on battery, skipping"; exit 0 }
 
+# At 04:00 the network can still be down (the first run failed on "Could not resolve host:
+# github.com"), so wait up to five minutes for GitHub before trying.
+online=0
+for _ in {1..30}; do
+  if curl -fsS -o /dev/null -m 10 https://github.com 2>/dev/null; then
+    online=1
+    break
+  fi
+  sleep 10
+done
+if (( ! online )); then
+  echo "github.com unreachable after 5 min, skipping weekly update"
+  exit 0
+fi
+
 cd "$SRC" || fail "missing checkout $SRC"
 # Pre-releases end in "-pre"; only plain vX.Y.Z tags are stable.
 TAG=${1:-$(git ls-remote --tags --refs origin 'v*' | awk -F/ '{print $3}' \

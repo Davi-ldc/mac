@@ -733,7 +733,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    close(master);
+    if (master >= 0) close(master);
     if (!child_exited) {
         while (waitpid(child, &child_status, 0) < 0 && errno == EINTR) {}
     }

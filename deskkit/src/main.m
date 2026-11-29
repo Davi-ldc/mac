@@ -1,6 +1,6 @@
 // One small background app doing the jobs of Raycast, Hammerspoon and Rectangle on this
 // Mac: the launcher and clipboard history, the Claude and Ghostty shortcuts, closing apps
-// with their last window, screenshots to the clipboard, and window snapping.
+// with their last window, screenshots to the clipboard, window snapping, and the sleep shortcut.
 //
 // Environment: DESKKIT_SHOW=<screen> only opens that launcher screen (see
 // DKInspectLauncher); DESKKIT_NO_PROMPT=1 skips the Accessibility prompt; DESKKIT_HOME and
@@ -47,6 +47,8 @@ int main(int argc, const char *argv[]) {
         DKStartLastWindowRule();
         DKStartRefocus();
         DKStartSnapping();
+        DKStartSleepShortcut();
+        DKStartSoundboard();
         DKStartScreenshotCopy();
         [app run];
     }

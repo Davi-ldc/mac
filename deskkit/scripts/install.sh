@@ -43,6 +43,16 @@ function run(argv) {
 }
 JS
 
+# The sleep shortcut lifts `pmset disablesleep` and puts it back, which takes root. One rule for
+# exactly those two commands lets it do so without a password, and nothing else.
+if ! sudo -n -l /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1; then
+  print -r -- "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1" > $ROOT/build/sudoers
+  # A file sudo cannot parse would lock sudo itself, so it is checked before it goes in.
+  /usr/sbin/visudo -cf $ROOT/build/sudoers >/dev/null &&
+    sudo install -m 0440 -o root -g wheel $ROOT/build/sudoers /etc/sudoers.d/deskkit ||
+    echo "no sudo rule installed: the sleep shortcut cannot lift disablesleep"
+fi
+
 cat > $AGENT <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

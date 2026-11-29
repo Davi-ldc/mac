@@ -12,6 +12,7 @@
 #import "hotkey.h"
 #import "icons.h"
 #import "picker.h"
+#import "plate.h"
 #import "quicklinks.h"
 #import "quicklinkscreens.h"
 #import "ranking.h"
@@ -90,7 +91,13 @@ static BOOL Rank(DKRank *rank, DKItem *item, NSString *query) {
 }
 
 static NSArray<DKItem *> *CommandItems(void) {
+    DKItem *plate = CommandItem(@"Plate", @"Deskkit", DKCommandSearchQuicklinks, ^{
+        [launcher hide];
+        DKShowPlate();
+    });
+    plate.iconLoader = ^NSImage *{ return DKSymbolIcon(@"text.bubble"); };
     return @[
+        plate,
         CommandItem(@"Search Quicklinks", @"Quicklinks", DKCommandSearchQuicklinks,
                     ^{ [launcher pushScreen:DKQuicklinksPage(launcher)]; }),
         CommandItem(@"Create Quicklink", @"Quicklinks", DKCommandCreateQuicklink,

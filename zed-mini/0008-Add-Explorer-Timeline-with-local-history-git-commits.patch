@@ -1,4 +1,4 @@
-From 604edf56f385b27f1480ad358b01a2e77a6bd200 Mon Sep 17 00:00:00 2001
+From 09e9cb609a401b09c79978aad7b9ec427adb32e7 Mon Sep 17 00:00:00 2001
 From: mini <mini@local>
 Date: Fri, 27 Nov 2026 03:37:38 -0300
 Subject: [PATCH 08/10] Add Explorer Timeline with local history, git commits,
@@ -6,21 +6,23 @@ Subject: [PATCH 08/10] Add Explorer Timeline with local history, git commits,
 
 Adds the Explorer's Timeline section showing local-history snapshots and
 git commits of the active file, with debounced O(N) rebuilds, cached
-commit data, rename-following historical diffs, and clean Open Timeline
-entries in the command palette, Explorer context menu, and tab menu.
+commit data, rename-following historical diffs, undoable Restore Contents
+(via hover button and right-click context menu) with pre-restore local
+history snapshots and entry deletion, and clean Open Timeline entries in
+the command palette, Explorer context menu, and tab menu.
 ---
  Cargo.lock                                |  25 +
  Cargo.toml                                |   2 +
  crates/git_ui_core/src/file_diff_view.rs  |  29 +-
  crates/project_panel/src/project_panel.rs |  18 +-
- crates/timeline/Cargo.toml                |  35 ++
+ crates/timeline/Cargo.toml                |  35 +
  crates/timeline/LICENSE-GPL               |   1 +
- crates/timeline/src/local_history.rs      | 305 +++++++++++
- crates/timeline/src/timeline.rs           | 623 ++++++++++++++++++++++
+ crates/timeline/src/local_history.rs      | 522 ++++++++++++
+ crates/timeline/src/timeline.rs           | 917 ++++++++++++++++++++++
  crates/workspace/src/pane.rs              |  17 +
  crates/zed/Cargo.toml                     |   1 +
  crates/zed_actions/src/lib.rs             |  21 +
- 11 files changed, 1074 insertions(+), 3 deletions(-)
+ 11 files changed, 1585 insertions(+), 3 deletions(-)
  create mode 100644 crates/timeline/Cargo.toml
  create mode 120000 crates/timeline/LICENSE-GPL
  create mode 100644 crates/timeline/src/local_history.rs
@@ -251,10 +253,10 @@ index 0000000..89e542f
 \ No newline at end of file
 diff --git a/crates/timeline/src/local_history.rs b/crates/timeline/src/local_history.rs
 new file mode 100644
-index 0000000..dff7a64
+index 0000000..1523a9f
 --- /dev/null
 +++ b/crates/timeline/src/local_history.rs
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,522 @@
 +//! A copy of every saved version of a local file, as VS Code's local history keeps, so the
 +//! timeline can show and diff versions that were never committed.
 +//!
@@ -262,12 +264,12 @@ index 0000000..dff7a64
 +//! holding a `path` file with the original path and one snapshot per save, named by the save
 +//! time in milliseconds.
 +
-+use anyhow::{Context as _, Result};
++use anyhow::{Context as _, Result, anyhow};
 +use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
 +use language::{Buffer, BufferEvent};
 +use project::{Project, buffer_store::BufferStoreEvent};
 +use std::{
-+    fs,
++    fs, io,
 +    path::{Path, PathBuf},
 +    time::{SystemTime, UNIX_EPOCH},
 +};
@@ -281,16 +283,33 @@ index 0000000..dff7a64
 +const MAX_TOTAL_SIZE: u64 = 32 * 1024 * 1024;
 +const PATH_FILE_NAME: &str = "path";
 +
++enum Request {
++    SnapshotFile {
++        path: PathBuf,
++        done: Option<smol::channel::Sender<Result<bool>>>,
++    },
++    SnapshotContent {
++        path: PathBuf,
++        content: Vec<u8>,
++        done: smol::channel::Sender<Result<bool>>,
++    },
++    DeleteSnapshot {
++        path: PathBuf,
++        snapshot: PathBuf,
++        done: smol::channel::Sender<Result<bool>>,
++    },
++}
++
 +pub struct LocalHistory {
 +    root: PathBuf,
-+    requests: smol::channel::Sender<PathBuf>,
++    requests: smol::channel::Sender<Request>,
 +    _tasks: [Task<()>; 2],
 +}
 +
-+/// Emitted once the snapshot of a save is on disk.
-+pub struct SnapshotSaved(pub PathBuf);
++/// Emitted once a file's local history changes on disk (snapshot added or deleted).
++pub struct HistoryChanged(pub PathBuf);
 +
-+impl EventEmitter<SnapshotSaved> for LocalHistory {}
++impl EventEmitter<HistoryChanged> for LocalHistory {}
 +
 +struct GlobalLocalHistory(Entity<LocalHistory>);
 +
@@ -341,35 +360,55 @@ index 0000000..dff7a64
 +    }
 +
 +    fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
-+        let (requests, request_rx) = smol::channel::unbounded::<PathBuf>();
-+        let (saved_tx, saved_rx) = smol::channel::unbounded::<PathBuf>();
-+        // One worker takes the saves in order, so two saves never race on the same folder
-+        // or on the running total.
++        let (requests, request_rx) = smol::channel::unbounded::<Request>();
++        let (changed_tx, changed_rx) = smol::channel::unbounded::<PathBuf>();
++        // One worker handles all mutations in order, so saves, pre-restore snapshots, and
++        // deletions never race on the same folder or on the running total.
 +        let worker = cx.background_spawn({
 +            let mut store = Store {
 +                root: root.clone(),
 +                total_size: None,
 +            };
 +            async move {
-+                while let Ok(path) = request_rx.recv().await {
-+                    match store.snapshot(&path) {
-+                        Ok(true) => {
-+                            if saved_tx.send(path).await.is_err() {
-+                                break;
-+                            }
++                while let Ok(request) = request_rx.recv().await {
++                    let (path, result, done) = match request {
++                        Request::SnapshotFile { path, done } => {
++                            let result = store.snapshot(&path);
++                            (path, result, done)
 +                        }
-+                        Ok(false) => {}
-+                        Err(error) => {
-+                            log::error!("local history of {}: {error:#}", path.display())
++                        Request::SnapshotContent {
++                            path,
++                            content,
++                            done,
++                        } => {
++                            let result = store.snapshot_bytes(&path, &content);
++                            (path, result, Some(done))
 +                        }
++                        Request::DeleteSnapshot {
++                            path,
++                            snapshot,
++                            done,
++                        } => {
++                            let result = store.delete_snapshot(&path, &snapshot);
++                            (path, result, Some(done))
++                        }
++                    };
++                    let changed = matches!(result, Ok(true));
++                    if let Some(done) = done {
++                        let _ = done.send(result).await;
++                    } else if let Err(error) = result {
++                        log::error!("local history of {}: {error:#}", path.display());
++                    }
++                    if changed && changed_tx.send(path).await.is_err() {
++                        break;
 +                    }
 +                }
 +            }
 +        });
 +        let notifier = cx.spawn(async move |this, cx| {
-+            while let Ok(path) = saved_rx.recv().await {
++            while let Ok(path) = changed_rx.recv().await {
 +                if this
-+                    .update(cx, |_, cx| cx.emit(SnapshotSaved(path)))
++                    .update(cx, |_, cx| cx.emit(HistoryChanged(path)))
 +                    .is_err()
 +                {
 +                    break;
@@ -384,7 +423,72 @@ index 0000000..dff7a64
 +    }
 +
 +    fn record(&self, path: PathBuf) {
-+        self.requests.try_send(path).log_err();
++        self.requests
++            .try_send(Request::SnapshotFile { path, done: None })
++            .log_err();
++    }
++
++    /// Snapshots `path` from disk before overwriting it, awaiting completion so subsequent saves
++    /// are ordered strictly after this snapshot.
++    pub fn snapshot_file(&self, path: PathBuf, cx: &App) -> Task<Result<bool>> {
++        let (done, rx) = smol::channel::bounded(1);
++        let sent = self
++            .requests
++            .try_send(Request::SnapshotFile {
++                path,
++                done: Some(done),
++            })
++            .map_err(|_| anyhow!("local history worker is unavailable"));
++        cx.background_spawn(async move {
++            sent?;
++            rx.recv()
++                .await
++                .map_err(|_| anyhow!("local history worker stopped"))?
++        })
++    }
++
++    /// Snapshots in-memory `content` for `path` (e.g. unsaved buffer edits before a restore),
++    /// awaiting completion so subsequent saves are ordered strictly after this snapshot.
++    pub fn snapshot_content(
++        &self,
++        path: PathBuf,
++        content: Vec<u8>,
++        cx: &App,
++    ) -> Task<Result<bool>> {
++        let (done, rx) = smol::channel::bounded(1);
++        let sent = self
++            .requests
++            .try_send(Request::SnapshotContent {
++                path,
++                content,
++                done,
++            })
++            .map_err(|_| anyhow!("local history worker is unavailable"));
++        cx.background_spawn(async move {
++            sent?;
++            rx.recv()
++                .await
++                .map_err(|_| anyhow!("local history worker stopped"))?
++        })
++    }
++
++    /// Deletes a single local-history snapshot of `path` and removes its metadata folder if empty.
++    pub fn delete_entry(&self, path: PathBuf, snapshot: PathBuf, cx: &App) -> Task<Result<bool>> {
++        let (done, rx) = smol::channel::bounded(1);
++        let sent = self
++            .requests
++            .try_send(Request::DeleteSnapshot {
++                path,
++                snapshot,
++                done,
++            })
++            .map_err(|_| anyhow!("local history worker is unavailable"));
++        cx.background_spawn(async move {
++            sent?;
++            rx.recv()
++                .await
++                .map_err(|_| anyhow!("local history worker stopped"))?
++        })
 +    }
 +
 +    /// The saved versions of `path`, newest first.
@@ -416,10 +520,19 @@ index 0000000..dff7a64
 +            return Ok(false);
 +        }
 +        let content = fs::read(path).context("reading the saved file")?;
++        self.snapshot_bytes(path, &content)
++    }
++
++    /// Keeps `content` as a snapshot of `path` if within the size limit and different from the
++    /// latest snapshot on disk.
++    fn snapshot_bytes(&mut self, path: &Path, content: &[u8]) -> Result<bool> {
++        if content.len() as u64 > MAX_FILE_SIZE {
++            return Ok(false);
++        }
 +        let folder = self.root.join(folder_name(path));
 +        let mut entries = read_entries(&folder);
 +        if let Some((_, latest, _)) = entries.last()
-+            && fs::read(latest).ok().as_deref() == Some(content.as_slice())
++            && fs::read(latest).ok().as_deref() == Some(content)
 +        {
 +            return Ok(false);
 +        }
@@ -439,7 +552,7 @@ index 0000000..dff7a64
 +        let saved_at = entries
 +            .last()
 +            .map_or(now, |(latest, _, _)| now.max(latest + 1));
-+        fs::write(folder.join(saved_at.to_string()), &content).context("writing the snapshot")?;
++        fs::write(folder.join(saved_at.to_string()), content).context("writing the snapshot")?;
 +        let mut total_size = self.total_size(content.len() as u64);
 +
 +        let excess = (entries.len() + 1).saturating_sub(MAX_ENTRIES_PER_FILE);
@@ -451,6 +564,34 @@ index 0000000..dff7a64
 +        self.total_size = Some(total_size);
 +        if total_size > MAX_TOTAL_SIZE {
 +            self.trim();
++        }
++        Ok(true)
++    }
++
++    /// Deletes one snapshot of `path` and removes the history folder (including its `path`
++    /// metadata file) once no snapshots remain.
++    fn delete_snapshot(&mut self, path: &Path, snapshot: &Path) -> Result<bool> {
++        let folder = self.root.join(folder_name(path));
++        let is_snapshot_in_folder = snapshot.parent() == Some(folder.as_path())
++            && snapshot
++                .file_name()
++                .and_then(|name| name.to_str())
++                .and_then(|name| name.parse::<i64>().ok())
++                .is_some();
++        if !is_snapshot_in_folder {
++            anyhow::bail!("snapshot does not belong to {}", path.display());
++        }
++        let size = match fs::metadata(snapshot) {
++            Ok(metadata) => metadata.len(),
++            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
++            Err(error) => return Err(error).context("reading the snapshot metadata"),
++        };
++        fs::remove_file(snapshot).context("deleting the snapshot")?;
++        if let Some(total) = &mut self.total_size {
++            *total = total.saturating_sub(size);
++        }
++        if read_entries(&folder).is_empty() {
++            fs::remove_dir_all(&folder).context("removing empty history folder")?;
 +        }
 +        Ok(true)
 +    }
@@ -559,28 +700,107 @@ index 0000000..dff7a64
 +        let on_disk: u64 = entries.iter().map(|(_, _, size)| size).sum();
 +        assert_eq!(store.total_size, Some(on_disk));
 +    }
++
++    #[test]
++    fn test_snapshot_bytes_preserves_unsaved_content_and_deduplicates() {
++        let temp = tempfile::tempdir().unwrap();
++        let file = temp.path().join("notes.txt");
++        let mut store = Store {
++            root: temp.path().join("history"),
++            total_size: None,
++        };
++
++        fs::write(&file, "saved").unwrap();
++        assert!(store.snapshot(&file).unwrap());
++        assert!(
++            !store.snapshot_bytes(&file, b"saved").unwrap(),
++            "matching pre-restore bytes should deduplicate against the latest snapshot"
++        );
++        assert!(
++            store.snapshot_bytes(&file, b"unsaved edits").unwrap(),
++            "differing pre-restore bytes should be snapshotted"
++        );
++
++        let oversized = vec![b'x'; MAX_FILE_SIZE as usize + 1];
++        assert!(!store.snapshot_bytes(&file, &oversized).unwrap());
++
++        let entries = read_entries(&store.root.join(folder_name(&file)));
++        assert_eq!(entries.len(), 2);
++        assert_eq!(fs::read_to_string(&entries[0].1).unwrap(), "saved");
++        assert_eq!(fs::read_to_string(&entries[1].1).unwrap(), "unsaved edits");
++        assert_eq!(
++            store.total_size,
++            Some(("saved".len() + "unsaved edits".len()) as u64)
++        );
++    }
++
++    #[test]
++    fn test_delete_snapshot_updates_total_size_and_removes_empty_folder() {
++        let temp = tempfile::tempdir().unwrap();
++        let file = temp.path().join("file.txt");
++        let mut store = Store {
++            root: temp.path().join("history"),
++            total_size: None,
++        };
++
++        assert!(store.snapshot_bytes(&file, b"first").unwrap());
++        assert!(store.snapshot_bytes(&file, b"second").unwrap());
++        let folder = store.root.join(folder_name(&file));
++        let entries = read_entries(&folder);
++        assert_eq!(entries.len(), 2);
++
++        // Reject deleting metadata or paths outside the file's history folder.
++        assert!(
++            store
++                .delete_snapshot(&file, &folder.join(PATH_FILE_NAME))
++                .is_err()
++        );
++        assert!(store.delete_snapshot(&file, &file).is_err());
++
++        // Delete the older snapshot; folder and metadata stay for the remaining snapshot.
++        assert!(store.delete_snapshot(&file, &entries[0].1).unwrap());
++        assert!(!entries[0].1.exists());
++        assert!(folder.join(PATH_FILE_NAME).exists());
++        assert_eq!(store.total_size, Some("second".len() as u64));
++
++        // Deleting an already-gone snapshot is a clean no-op.
++        assert!(!store.delete_snapshot(&file, &entries[0].1).unwrap());
++
++        // Deleting the final snapshot removes the entire folder including the `path` metadata.
++        assert!(store.delete_snapshot(&file, &entries[1].1).unwrap());
++        assert!(!folder.exists());
++        assert_eq!(store.total_size, Some(0));
++
++        // Subsequent snapshots recreate the folder and `path` metadata cleanly.
++        assert!(store.snapshot_bytes(&file, b"third").unwrap());
++        assert!(folder.join(PATH_FILE_NAME).exists());
++        let recreated = read_entries(&folder);
++        assert_eq!(recreated.len(), 1);
++        assert_eq!(fs::read_to_string(&recreated[0].1).unwrap(), "third");
++    }
 +}
 diff --git a/crates/timeline/src/timeline.rs b/crates/timeline/src/timeline.rs
 new file mode 100644
-index 0000000..b512224
+index 0000000..088a1d5
 --- /dev/null
 +++ b/crates/timeline/src/timeline.rs
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,917 @@
 +//! The Timeline section of the Explorer, as in VS Code: the saved versions and the commits of
-+//! the active file, newest first. Choosing one opens its diff against the file as it is now.
++//! the active file, newest first. Choosing one opens its diff against the file as it is now;
++//! entries can also be restored directly from the hover button or right-click menu.
 +
 +mod local_history;
 +
 +use anyhow::{Context as _, Result, anyhow};
-+use std::collections::HashMap;
 +use git::repository::{CommitData, LogOrder, LogSource, RepoPath};
 +use git_ui_core::file_diff_view::{FileDiffView, build_buffer_diff};
 +use gpui::{
-+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, ScrollStrategy, Subscription,
-+    Task, UniformListScrollHandle, WeakEntity, Window, uniform_list,
++    App, AppContext as _, Context, DismissEvent, Entity, FocusHandle, Focusable, MouseDownEvent,
++    Pixels, Point, ScrollStrategy, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
++    anchored, deferred, uniform_list,
 +};
-+use language::{Buffer, Capability};
-+use local_history::{LocalHistory, LocalHistoryEntry, SnapshotSaved};
++use language::{Buffer, Capability, LineEnding};
++use local_history::{HistoryChanged, LocalHistory, LocalHistoryEntry};
 +use project::{
 +    Project, ProjectPath,
 +    git_store::{
@@ -589,10 +809,13 @@ index 0000000..b512224
 +    },
 +};
 +use project_panel::{ExplorerSection, ProjectPanel};
-+use std::{cmp::Reverse, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
++use std::{
++    borrow::Cow, cmp::Reverse, collections::HashMap, path::PathBuf, rc::Rc, sync::Arc,
++    time::Duration,
++};
 +use time::OffsetDateTime;
 +use time_format::TimestampFormat;
-+use ui::{ListItem, ListItemSpacing, prelude::*};
++use ui::{ContextMenu, IconButtonShape, ListItem, ListItemSpacing, Tooltip, prelude::*};
 +use workspace::{Workspace, notifications::DetachAndPromptErr as _};
 +use zed_actions::timeline::{OpenTimeline, OpenTimelineForPath};
 +
@@ -655,12 +878,25 @@ index 0000000..b512224
 +    name: SharedString,
 +}
 +
++#[derive(Clone, PartialEq, Eq)]
++enum TimelineEntryKey {
++    Saved(PathBuf),
++    Commit(git::Oid),
++}
++
 +enum TimelineEntry {
 +    Saved(LocalHistoryEntry),
 +    Commit(Arc<CommitData>),
 +}
 +
 +impl TimelineEntry {
++    fn key(&self) -> TimelineEntryKey {
++        match self {
++            TimelineEntry::Saved(entry) => TimelineEntryKey::Saved(entry.snapshot.clone()),
++            TimelineEntry::Commit(commit) => TimelineEntryKey::Commit(commit.sha),
++        }
++    }
++
 +    fn unix_seconds(&self) -> i64 {
 +        match self {
 +            TimelineEntry::Saved(entry) => entry.saved_at / 1000,
@@ -681,6 +917,7 @@ index 0000000..b512224
 +    loaded_commits: HashMap<git::Oid, Arc<CommitData>>,
 +    entries: Vec<TimelineEntry>,
 +    selected: Option<usize>,
++    context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
 +    // Held only while the section is on screen: a hidden timeline tracks nothing.
 +    subscriptions: Vec<Subscription>,
 +    repository_subscriptions: Vec<Subscription>,
@@ -702,6 +939,7 @@ index 0000000..b512224
 +            loaded_commits: HashMap::default(),
 +            entries: Vec::new(),
 +            selected: None,
++            context_menu: None,
 +            subscriptions: Vec::new(),
 +            repository_subscriptions: Vec::new(),
 +            load_saved: Task::ready(()),
@@ -728,7 +966,7 @@ index 0000000..b512224
 +            if let Some(history) = LocalHistory::global(cx) {
 +                self.subscriptions.push(cx.subscribe(
 +                    &history,
-+                    |this, _, SnapshotSaved(path), cx| {
++                    |this, _, HistoryChanged(path), cx| {
 +                        if this
 +                            .file
 +                            .as_ref()
@@ -768,6 +1006,7 @@ index 0000000..b512224
 +            self.loaded_commits.clear();
 +            self.entries = Vec::new();
 +            self.selected = None;
++            self.context_menu = None;
 +        }
 +        cx.notify();
 +    }
@@ -836,6 +1075,7 @@ index 0000000..b512224
 +        self.loaded_commits.clear();
 +        self.rebuild_task = None;
 +        self.selected = None;
++        self.context_menu = None;
 +        self.load_saved(cx);
 +        self.rebuild(cx);
 +    }
@@ -955,7 +1195,12 @@ index 0000000..b512224
 +        }
 +        entries.sort_by_key(|entry| Reverse(entry.unix_seconds()));
 +        self.entries = entries;
++        self.selected = clamp_selected_index(self.selected, self.entries.len());
 +        cx.notify();
++    }
++
++    fn entry_index(&self, key: &TimelineEntryKey) -> Option<usize> {
++        self.entries.iter().position(|entry| &entry.key() == key)
 +    }
 +
 +    fn select_next(&mut self, _: &menu::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -989,22 +1234,18 @@ index 0000000..b512224
 +        cx.notify();
 +    }
 +
-+    fn open_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-+        let (Some(entry), Some(file)) = (self.entries.get(index), self.file.as_ref()) else {
-+            return;
-+        };
-+        let old_text: Task<Result<String>> = match entry {
++    fn load_entry_text(&self, index: usize, cx: &mut Context<Self>) -> Option<Task<Result<String>>> {
++        let entry = self.entries.get(index)?;
++        match entry {
 +            TimelineEntry::Saved(saved) => {
 +                let snapshot = saved.snapshot.clone();
-+                cx.background_spawn(async move {
++                Some(cx.background_spawn(async move {
 +                    let contents = std::fs::read(&snapshot).context("reading the saved version")?;
 +                    Ok(String::from_utf8_lossy(&contents).into_owned())
-+                })
++                }))
 +            }
 +            TimelineEntry::Commit(commit) => {
-+                let Some((repository, repo_path)) = self.repository.as_ref() else {
-+                    return;
-+                };
++                let (repository, repo_path) = self.repository.as_ref()?;
 +                let commit_sha = commit.sha.to_string();
 +                let repo_path = repo_path.clone();
 +                let contents = repository.update(cx, |repository, _| {
@@ -1042,16 +1283,25 @@ index 0000000..b512224
 +                        }
 +                    })
 +                });
-+                cx.background_spawn(async move {
++                Some(cx.background_spawn(async move {
 +                    let contents = contents.await??.context(
 +                        "the file had another name, or did not exist, in that commit",
 +                    )?;
 +                    Ok(String::from_utf8_lossy(&contents).into_owned())
-+                })
++                }))
 +            }
++        }
++    }
++
++    fn open_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
++        let (Some(entry), Some(file)) = (self.entries.get(index), self.file.as_ref()) else {
++            return;
 +        };
 +        let title: SharedString = format!("{} ({})", file.name, relative_time(entry)).into();
 +        let project_path = file.project_path.clone();
++        let Some(old_text) = self.load_entry_text(index, cx) else {
++            return;
++        };
 +        let project = self.project.clone();
 +        let workspace = self.workspace.clone();
 +        cx.spawn_in(window, async move |_, cx| {
@@ -1096,6 +1346,165 @@ index 0000000..b512224
 +        );
 +    }
 +
++    fn restore_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
++        let Some(file) = self.file.as_ref() else {
++            return;
++        };
++        let project_path = file.project_path.clone();
++        let abs_path = file.abs_path.clone();
++        let Some(old_text) = self.load_entry_text(index, cx) else {
++            return;
++        };
++        let project = self.project.clone();
++        let history = LocalHistory::global(cx);
++        cx.spawn_in(window, async move |_, cx| {
++            let old_text = old_text.await?;
++            let buffer = project
++                .update(cx, |project, cx| {
++                    if project.is_read_only(cx) {
++                        return Task::ready(Err(anyhow!(
++                            "cannot restore a file in a read-only project"
++                        )));
++                    }
++                    project.open_buffer(project_path, cx)
++                })
++                .await?;
++            let (editable, is_dirty, text_matches, pre_restore_bytes) =
++                buffer.read_with(cx, |buffer, _| {
++                    let editable = buffer.capability().editable();
++                    let is_dirty = buffer.is_dirty();
++                    let current_text = buffer.text();
++                    let text_matches = buffer_matches_restored_text(&current_text, &old_text);
++                    let pre_restore_bytes =
++                        is_dirty.then(|| buffer_bytes_for_disk(&current_text, buffer.line_ending()));
++                    (editable, is_dirty, text_matches, pre_restore_bytes)
++                });
++            if !editable {
++                return Err(anyhow!("cannot restore a read-only file"));
++            }
++            if !is_dirty && text_matches {
++                return Ok(());
++            }
++            // Preserve the current state before replacing so unsaved edits or externally modified
++            // files are never lost from local history even if the user closes the buffer.
++            if let Some(history) = history {
++                let snapshot = history.read_with(cx, |history, cx| match pre_restore_bytes {
++                    Some(bytes) => history.snapshot_content(abs_path, bytes, cx),
++                    None => history.snapshot_file(abs_path, cx),
++                });
++                if let Err(error) = snapshot.await {
++                    log::error!("pre-restore local history snapshot failed: {error:#}");
++                }
++            }
++            if !text_matches {
++                buffer.update(cx, |buffer, cx| {
++                    buffer.finalize_last_transaction();
++                    buffer.edit([(0..buffer.len(), old_text)], None, cx);
++                    buffer.finalize_last_transaction();
++                });
++            }
++            project
++                .update(cx, |project, cx| project.save_buffer(buffer, cx))
++                .await
++        })
++        .detach_and_prompt_err(
++            "Failed to restore the timeline entry",
++            window,
++            cx,
++            |_, _, _| None,
++        );
++    }
++
++    fn delete_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
++        let (Some(TimelineEntry::Saved(saved)), Some(file), Some(history)) = (
++            self.entries.get(index),
++            self.file.as_ref(),
++            LocalHistory::global(cx),
++        ) else {
++            return;
++        };
++        let abs_path = file.abs_path.clone();
++        let snapshot = saved.snapshot.clone();
++        let delete = history.read(cx).delete_entry(abs_path, snapshot, cx);
++        cx.spawn_in(window, async move |this, cx| {
++            let deleted = delete.await?;
++            if !deleted {
++                this.update(cx, |this, cx| this.load_saved(cx)).ok();
++            }
++            Ok(())
++        })
++        .detach_and_prompt_err(
++            "Failed to delete the timeline entry",
++            window,
++            cx,
++            |_, _, _| None,
++        );
++    }
++
++    fn deploy_context_menu(
++        &mut self,
++        index: usize,
++        position: Point<Pixels>,
++        window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        let Some(entry) = self.entries.get(index) else {
++            return;
++        };
++        let is_saved = matches!(entry, TimelineEntry::Saved(_));
++        let entry_key = entry.key();
++        self.select(index, cx);
++        let this = cx.weak_entity();
++        let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
++            menu.context(self.focus_handle.clone())
++                .entry("Restore Contents", None, {
++                    let this = this.clone();
++                    let entry_key = entry_key.clone();
++                    move |window, cx| {
++                        this.update(cx, |this, cx| {
++                            if let Some(index) = this.entry_index(&entry_key) {
++                                this.restore_entry(index, window, cx);
++                            }
++                        })
++                        .ok();
++                    }
++                })
++                .entry("Compare with Active File", None, {
++                    let this = this.clone();
++                    let entry_key = entry_key.clone();
++                    move |window, cx| {
++                        this.update(cx, |this, cx| {
++                            if let Some(index) = this.entry_index(&entry_key) {
++                                this.open_entry(index, window, cx);
++                            }
++                        })
++                        .ok();
++                    }
++                })
++                .when(is_saved, |menu| {
++                    menu.separator().entry("Delete Entry", None, {
++                        let this = this.clone();
++                        let entry_key = entry_key.clone();
++                        move |window, cx| {
++                            this.update(cx, |this, cx| {
++                                if let Some(index) = this.entry_index(&entry_key) {
++                                    this.delete_entry(index, window, cx);
++                                }
++                            })
++                            .ok();
++                        }
++                    })
++                })
++        });
++        window.focus(&context_menu.focus_handle(cx), cx);
++        let subscription = cx.subscribe(&context_menu, |this, _, _: &DismissEvent, cx| {
++            this.context_menu.take();
++            cx.notify();
++        });
++        self.context_menu = Some((context_menu, position, subscription));
++        cx.notify();
++    }
++
 +    fn render_entry(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
 +        let Some(entry) = self.entries.get(index) else {
 +            return div().into_any_element();
@@ -1124,17 +1533,79 @@ index 0000000..b512224
 +                            .single_line()
 +                    })),
 +            )
++            // Keep the relative timestamp in normal flow so it is never clipped to the icon's
++            // width, then swap it for the inline Restore button while the row is hovered.
 +            .end_slot(
-+                Label::new(relative_time(entry))
-+                    .size(LabelSize::Small)
-+                    .color(Color::Muted)
-+                    .single_line(),
++                h_flex()
++                    .relative()
++                    .items_center()
++                    .justify_end()
++                    .min_w(px(20.))
++                    .child(
++                        div()
++                            .group_hover("list_item", |style| style.invisible())
++                            .child(
++                                Label::new(relative_time(entry))
++                                    .size(LabelSize::Small)
++                                    .color(Color::Muted)
++                                    .single_line(),
++                            ),
++                    )
++                    .child(
++                        h_flex()
++                            .absolute()
++                            .inset_0()
++                            .items_center()
++                            .justify_end()
++                            .visible_on_hover("list_item")
++                            .child(
++                                IconButton::new(("restore-timeline-entry", index), IconName::Undo)
++                                    .shape(IconButtonShape::Square)
++                                    .icon_size(IconSize::Small)
++                                    .icon_color(Color::Muted)
++                                    .hover_color(Color::Default)
++                                    .aria_label("Restore Contents")
++                                    .tooltip(Tooltip::text("Restore Contents"))
++                                    .on_click(cx.listener(move |this, _, window, cx| {
++                                        cx.stop_propagation();
++                                        this.select(index, cx);
++                                        this.restore_entry(index, window, cx);
++                                    })),
++                            ),
++                    ),
 +            )
 +            .on_click(cx.listener(move |this, _, window, cx| {
 +                this.select(index, cx);
 +                this.open_entry(index, window, cx);
 +            }))
++            .on_secondary_mouse_down(cx.listener(
++                move |this, event: &MouseDownEvent, window, cx| {
++                    cx.stop_propagation();
++                    this.deploy_context_menu(index, event.position, window, cx);
++                },
++            ))
 +            .into_any_element()
++    }
++}
++
++fn buffer_bytes_for_disk(text: &str, line_ending: LineEnding) -> Vec<u8> {
++    match line_ending {
++        LineEnding::Unix => text.as_bytes().to_vec(),
++        LineEnding::Windows => text.replace('\n', "\r\n").into_bytes(),
++    }
++}
++
++fn buffer_matches_restored_text(buffer_text: &str, restored_text: &str) -> bool {
++    let normalized = LineEnding::normalize_cow(Cow::Borrowed(restored_text));
++    buffer_text == normalized.as_ref()
++}
++
++fn clamp_selected_index(selected: Option<usize>, len: usize) -> Option<usize> {
++    let selected = selected?;
++    if len == 0 {
++        None
++    } else {
++        Some(selected.min(len - 1))
 +    }
 +}
 +
@@ -1187,6 +1658,48 @@ index 0000000..b512224
 +                    .size_full(),
 +                ),
 +            })
++            .children(self.context_menu.as_ref().map(|(menu, position, _)| {
++                deferred(
++                    anchored()
++                        .position(*position)
++                        .snap_to_window_with_margin(px(8.))
++                        .child(menu.clone()),
++                )
++                .with_priority(3)
++            }))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_buffer_bytes_for_disk_respects_line_ending() {
++        assert_eq!(
++            buffer_bytes_for_disk("a\nb\n", LineEnding::Unix),
++            b"a\nb\n"
++        );
++        assert_eq!(
++            buffer_bytes_for_disk("a\nb\n", LineEnding::Windows),
++            b"a\r\nb\r\n"
++        );
++    }
++
++    #[test]
++    fn test_buffer_matches_restored_text_normalizes_line_endings() {
++        assert!(buffer_matches_restored_text("one\ntwo\n", "one\ntwo\n"));
++        assert!(buffer_matches_restored_text("one\ntwo\n", "one\r\ntwo\r\n"));
++        assert!(!buffer_matches_restored_text("one\ntwo\n", "one\nthree\n"));
++    }
++
++    #[test]
++    fn test_clamp_selected_index() {
++        assert_eq!(clamp_selected_index(None, 5), None);
++        assert_eq!(clamp_selected_index(Some(0), 0), None);
++        assert_eq!(clamp_selected_index(Some(1), 3), Some(1));
++        assert_eq!(clamp_selected_index(Some(3), 3), Some(2));
++        assert_eq!(clamp_selected_index(Some(9), 2), Some(1));
 +    }
 +}
 diff --git a/crates/workspace/src/pane.rs b/crates/workspace/src/pane.rs

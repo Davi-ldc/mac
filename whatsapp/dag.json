@@ -1,0 +1,58 @@
+{
+  "layers": ["data", "media", "ui", "app"],
+  "allowed_deps": {
+    "data": [],
+    "media": [],
+    "ui": ["data", "media"],
+    "app": ["data", "media", "ui"]
+  },
+  "global_forbidden_system": [
+    "SwiftUI",
+    "AVFoundation",
+    "WebKit",
+    "CoreAudio",
+    "Security"
+  ],
+  "forbidden_system": {
+    "data": ["AppKit", "Cocoa", "AudioToolbox"],
+    "media": ["AppKit", "Cocoa"],
+    "ui": ["AudioToolbox"],
+    "app": ["AudioToolbox"]
+  },
+  "file_tiers": {
+    "ui": {
+      "tiers": {
+        "theme": 0,
+        "icons": 0,
+        "qr": 0,
+        "text": 0,
+        "navigator": 0,
+        "controls": 1,
+        "search_field": 1,
+        "emoji_picker": 1,
+        "chat_row": 2,
+        "message_row": 2,
+        "privacy_blur": 2,
+        "composer_attach": 2,
+        "composer_record": 2,
+        "chatlist": 3,
+        "timeline": 3,
+        "composer": 3,
+        "pairing": 3,
+        "switcher": 3,
+        "header": 3,
+        "window": 3,
+        "rail": 3,
+        "rail_lists": 3,
+        "inchat_search": 3,
+        "lightbox": 3,
+        "inspector": 3,
+        "sheets": 3,
+        "shell": 4,
+        "shell_actions": 4,
+        "shell_overlays": 4
+      },
+      "no_cross_import_tiers": [3]
+    }
+  }
+}
