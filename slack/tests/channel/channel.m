@@ -171,3 +171,106 @@ SN_TEST(ChannelBench) {
            [sorted.lastObject doubleValue] * 1000);
     SNExpect(p99 < 1.0 / 120, "99% of scroll frames fit in a 120 Hz frame");
 }
+
+@interface SNSelectionSpyDelegate : NSObject <SNMessageListDelegate>
+@property (nonatomic) NSUInteger activatedTargets;
+@end
+
+@implementation SNSelectionSpyDelegate
+- (void)messageList:(SNMessageListView *)list openThreadOfMessage:(SNMessage *)message {}
+- (void)messageList:(SNMessageListView *)list activateTarget:(SNRenderTarget *)target inMessage:(SNMessage *)message { self.activatedTargets++; }
+- (void)messageListDidFinishEditing:(SNMessageListView *)list {}
+@end
+
+static NSEvent *MouseEvent(NSEventType type, NSPoint windowPoint, NSInteger clicks, NSEventModifierFlags mods, NSWindow *window) {
+    return [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:mods timestamp:1 windowNumber:window.windowNumber context:nil
+                           eventNumber:1 clickCount:clicks pressure:1];
+}
+
+SN_TEST(ChannelSelectsAndCopiesAcrossMessages) {
+    SNFixtureSource *source = SNOpenFixture(SNPublicFixture());
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 842, 700) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+    SNMessageListView *list = [[SNMessageListView alloc] initWithSource:source mode:SNMessageListChannel];
+    list.frame = window.contentView.bounds;
+    SNSelectionSpyDelegate *spy = [SNSelectionSpyDelegate new];
+    list.delegate = spy;
+    [window.contentView addSubview:list];
+
+    NSArray<SNMessage *> *messages = @[
+        [SNMessage messageWithJSON:@{@"ts" : @"1795000000.000001", @"user" : @"U01ALEX", @"text" : @"First message alpha beta"} conversationID:@"CSEL"],
+        [SNMessage messageWithJSON:@{@"ts" : @"1795000010.000002", @"user" : @"U02SAM", @"text" : @"Second with <https://example.com|example link> here"} conversationID:@"CSEL"],
+    ];
+    [list showMessages:messages inConversation:@"CSEL" threadTS:nil lastRead:nil];
+    [window.contentView layoutSubtreeIfNeeded];
+    Draw(list);
+
+    SNMessageRowView *row1 = [list rowForTS:@"1795000000.000001"];
+    SNMessageRowView *row2 = [list rowForTS:@"1795000010.000002"];
+    SNExpect(row1 != nil && row2 != nil, "both messages are realized in the list");
+
+    // 1. Double-click selects a single word cleanly and sets list as first responder.
+    NSPoint r1Start = [row1 convertPoint:NSMakePoint(row1.layout.bodyOrigin.x + 8, row1.layout.bodyOrigin.y + 10) toView:nil];
+    [row1 mouseDown:MouseEvent(NSEventTypeLeftMouseDown, r1Start, 2, 0, window)];
+    [row1 mouseUp:MouseEvent(NSEventTypeLeftMouseUp, r1Start, 2, 0, window)];
+    SNExpect(list.hasSelection && [list.selectedText isEqualToString:@"First"], "double-click selects word 'First'");
+    SNExpect(row1.selectedRange.length == 5 && row2.selectedRange.location == NSNotFound, "only the first row highlights the word");
+
+    // 2. Triple-click selects the whole paragraph.
+    [row1 mouseDown:MouseEvent(NSEventTypeLeftMouseDown, r1Start, 3, 0, window)];
+    [row1 mouseUp:MouseEvent(NSEventTypeLeftMouseUp, r1Start, 3, 0, window)];
+    SNExpect([list.selectedText isEqualToString:@"First message alpha beta"], "triple-click selects the full paragraph");
+
+    // 3. Cross-message drag selects from row 1 into row 2 without activating links, and copy: writes to pasteboard.
+    NSPoint r2End = [row2 convertPoint:NSMakePoint(row2.layout.bodyOrigin.x + 260, row2.layout.bodyOrigin.y + 10) toView:nil];
+    [row1 mouseDown:MouseEvent(NSEventTypeLeftMouseDown, r1Start, 1, 0, window)];
+    [row1 mouseDragged:MouseEvent(NSEventTypeLeftMouseDragged, r2End, 1, 0, window)];
+    [row1 mouseUp:MouseEvent(NSEventTypeLeftMouseUp, r2End, 1, 0, window)];
+    NSString *cross = list.selectedText;
+    SNExpect([cross containsString:@"message alpha beta\nSecond with"] && spy.activatedTargets == 0,
+             "cross-message drag joins selected text across rows without firing links");
+    [list copy:nil];
+    SNExpect([[NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString] isEqualToString:cross],
+             "copy: writes the selected text to the general pasteboard");
+
+    // 4. Dragging starting directly on a link selects text and suppresses link activation; a plain click activates it.
+    NSRect linkRect = NSZeroRect;
+    for (CGFloat x = 1; x < 300; x += 2) {
+        SNRenderTarget *t = [row2.layout.body targetAtPoint:CGPointMake(x, 10)];
+        if (t && t.kind == SNRenderTargetLink) {
+            linkRect = [row2.layout.body rectForTarget:t];
+            break;
+        }
+    }
+    SNExpect(!NSIsEmptyRect(linkRect), "located link rect in row 2");
+    NSPoint linkLeft = [row2 convertPoint:NSMakePoint(row2.layout.bodyOrigin.x + NSMinX(linkRect) + 2, row2.layout.bodyOrigin.y + NSMidY(linkRect)) toView:nil];
+    NSPoint linkRight = [row2 convertPoint:NSMakePoint(row2.layout.bodyOrigin.x + NSMaxX(linkRect) - 2, row2.layout.bodyOrigin.y + NSMidY(linkRect)) toView:nil];
+    [row2 mouseDown:MouseEvent(NSEventTypeLeftMouseDown, linkLeft, 1, 0, window)];
+    [row2 mouseDragged:MouseEvent(NSEventTypeLeftMouseDragged, linkRight, 1, 0, window)];
+    [row2 mouseUp:MouseEvent(NSEventTypeLeftMouseUp, linkRight, 1, 0, window)];
+    SNExpect(list.hasSelection && spy.activatedTargets == 0, "dragging across a link selects text instead of opening it");
+
+    [row2 mouseDown:MouseEvent(NSEventTypeLeftMouseDown, linkLeft, 1, 0, window)];
+    [row2 mouseUp:MouseEvent(NSEventTypeLeftMouseUp, linkLeft, 1, 0, window)];
+    SNExpect(!list.hasSelection && spy.activatedTargets == 1, "a plain click clears selection and activates the link");
+
+    // 5. Select All selects both messages; Escape clears it; switching conversation clears it.
+    [list selectAll:nil];
+    SNExpect([list.selectedText isEqualToString:@"First message alpha beta\nSecond with example link here"],
+             "selectAll: selects every message in the list");
+    NSEvent *esc = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:1 windowNumber:window.windowNumber
+                                     context:nil characters:@"\x1b" charactersIgnoringModifiers:@"\x1b" isARepeat:NO keyCode:53];
+    [list keyDown:esc];
+    SNExpect(!list.hasSelection, "Escape clears the selection");
+
+    // 6. Selecting in a second list (thread) clears the first list's selection.
+    [list selectAll:nil];
+    SNExpect(list.hasSelection, "channel list selected again");
+    SNMessageListView *thread = [[SNMessageListView alloc] initWithSource:source mode:SNMessageListThread];
+    thread.frame = NSMakeRect(0, 0, 393, 700);
+    [thread showMessages:messages inConversation:@"CSEL" threadTS:@"1795000000.000001" lastRead:nil];
+    [thread selectAll:nil];
+    SNExpect(thread.hasSelection && !list.hasSelection, "selecting in the thread list clears the channel list selection");
+
+    [thread showMessages:@[] inConversation:@"COTHER" threadTS:nil lastRead:nil];
+    SNExpect(!thread.hasSelection, "switching conversations clears the selection");
+}

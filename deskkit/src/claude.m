@@ -1,4 +1,4 @@
-// Owns cmd+shift+c, which opens Claude Code in a new Ghostty tab on the Clad folder, and
+// Owns cmd+shift+c, which opens Claude Code in a new Rex tab on the Clad folder, and
 // `deskkit --claude`, the same from a terminal.
 #import <AppKit/AppKit.h>
 #import <os/log.h>
@@ -27,31 +27,24 @@ BOOL DKOpenClaude(NSString *arguments) {
     NSString *folder = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/clad"];
     [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES
                                              attributes:nil error:nil];
-    NSString *command = [@"claude --dangerously-skip-permissions " stringByAppendingString:arguments];
-    // Every statement Ghostty must answer costs a round trip of tens of milliseconds, so
-    // activating does not wait for its answer and a missing window is found by failing to
-    // open the tab rather than by counting windows first. The script runs on the main
-    // thread: the timeout bounds how long a hung Ghostty can hold the other shortcuts.
+    NSString *command = arguments.length ? [@"claude --dangerously-skip-permissions " stringByAppendingString:arguments]
+                                         : @"claude --dangerously-skip-permissions";
+    // Activating does not wait for a reply, while `show` guarantees Rex opens a window even
+    // when running windowless (lastwindow.m keeps Rex alive after its last window closes).
     NSString *source = [NSString stringWithFormat:
-        @"tell application \"Ghostty\"\n"
+        @"tell application \"Rex\"\n"
          "  ignoring application responses\n"
          "    activate\n"
          "  end ignoring\n"
          "  with timeout of 5 seconds\n"
-         "    set cfg to new surface configuration\n"
-         "    set initial working directory of cfg to %@\n"
-         "    set initial input of cfg to %@ & linefeed\n"
-         "    try\n"
-         "      new tab in front window with configuration cfg\n"
-         "    on error\n"
-         "      new window with configuration cfg\n"
-         "    end try\n"
+         "    set targetSession to run command %@ at %@\n"
+         "    show targetSession\n"
          "  end timeout\n"
          "end tell",
-        AppleScriptLiteral(folder), AppleScriptLiteral(command)];
+        AppleScriptLiteral(command), AppleScriptLiteral(folder)];
     NSDictionary *error;
     if (![[[NSAppleScript alloc] initWithSource:source] executeAndReturnError:&error]) {
-        fprintf(stderr, "deskkit: cannot open Claude in Ghostty: %s\n",
+        fprintf(stderr, "deskkit: cannot open Claude in Rex: %s\n",
                 [error[NSAppleScriptErrorMessage] UTF8String]);
         return NO;
     }

@@ -191,11 +191,28 @@ typedef NS_ENUM(NSInteger, SNButtonStyle) {
 /// gets its hover look (link underline, mention chip colours). Pictures are held by `images`, as
 /// for SNDrawEmoji.
 - (void)drawAtPoint:(CGPoint)origin hovered:(nullable SNRenderTarget *)hovered images:(nullable SNImageHolder *)images;
+/// Draws as above with `selection` highlighted in `[0 .. selectableLength]` (`{NSNotFound, 0}` for none).
+- (void)drawAtPoint:(CGPoint)origin
+            hovered:(nullable SNRenderTarget *)hovered
+          selection:(NSRange)selection
+             images:(nullable SNImageHolder *)images;
 - (nullable SNRenderTarget *)targetAtPoint:(CGPoint)point;
 /// Where a target was laid out (the union of its pieces); NSZeroRect when it is not in the layout.
 - (NSRect)rectForTarget:(SNRenderTarget *)target;
 /// The number of text lines, for tests.
 @property (nonatomic, readonly) NSUInteger lineCount;
+/// Total UTF-16 length of the layout's selectable text (0 when the layout holds no text).
+@property (nonatomic, readonly) NSUInteger selectableLength;
+/// YES when `point` (layout coordinates) lies directly over a selectable text line.
+- (BOOL)hasSelectableTextAtPoint:(CGPoint)point;
+/// Nearest character index in `[0 .. selectableLength]` for `point` (NSNotFound if selectableLength == 0).
+- (NSUInteger)characterIndexAtPoint:(CGPoint)point;
+/// Word range containing `index` (double-click selection).
+- (NSRange)wordRangeAtIndex:(NSUInteger)index;
+/// Paragraph range containing `index` (triple-click selection).
+- (NSRange)paragraphRangeAtIndex:(NSUInteger)index;
+/// Plain text extracted for `range` in `[0 .. selectableLength]`.
+- (NSString *)textInRange:(NSRange)range;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -64,6 +64,7 @@ static const CGFloat kEphemeralIcon = 13, kEphemeralIconTop = 3;
     [self addSubview:_avatar];
     _attached = [NSMutableArray new];
     _pills = [NSMutableArray new];
+    _selectedRange = NSMakeRange(NSNotFound, 0);
     _now = NSDate.date;
     return self;
 }
@@ -71,11 +72,18 @@ static const CGFloat kEphemeralIcon = 13, kEphemeralIconTop = 3;
 - (BOOL)isFlipped { return YES; }
 - (NSArray<NSView *> *)pills { return _pills; }
 
+- (void)setSelectedRange:(NSRange)selectedRange {
+    if (NSEqualRanges(_selectedRange, selectedRange)) return;
+    _selectedRange = selectedRange;
+    self.needsDisplay = YES;
+}
+
 - (void)prepareForReuse {
     [self showMessage:nil layout:nil];
     _avatar.imageURL = nil;
     self.hovered = NO;
     self.highlighted = NO;
+    _selectedRange = NSMakeRange(NSNotFound, 0);
     SNReleaseViewImages(self);
 }
 
@@ -237,11 +245,18 @@ static const CGFloat kEphemeralIcon = 13, kEphemeralIconTop = 3;
     [self setPart:part target:target];
 }
 
-/// Slack links the avatar, the name and the time, as it does every target in the text.
+/// Slack links the avatar, the name and the time, as it does every target in the text;
+/// plain selectable message text gets the I-beam cursor.
 - (NSCursor *)cursorAtPoint:(NSPoint)point {
+    if ([self.delegate respondsToSelector:@selector(messageRowIsSelectingText:)] && [self.delegate messageRowIsSelectingText:self])
+        return NSCursor.IBeamCursor;
     SNRenderTarget *target;
     SNRowPart part = [self partAtPoint:point target:&target];
-    return part == SNRowPartNone || part == SNRowPartVIPBadge ? nil : NSCursor.pointingHandCursor;
+    if (part != SNRowPartNone && part != SNRowPartVIPBadge) return NSCursor.pointingHandCursor;
+    if (part == SNRowPartNone && self.layout.body &&
+        [self.layout.body hasSelectableTextAtPoint:NSMakePoint(point.x - self.layout.bodyOrigin.x, point.y - self.layout.bodyOrigin.y)])
+        return NSCursor.IBeamCursor;
+    return nil;
 }
 
 - (void)setPart:(SNRowPart)part target:(SNRenderTarget *)target {
@@ -267,11 +282,24 @@ static const CGFloat kEphemeralIcon = 13, kEphemeralIconTop = 3;
     }
 }
 
-- (void)mouseDown:(NSEvent *)event {}
+- (void)mouseDown:(NSEvent *)event {
+    if ([self.delegate respondsToSelector:@selector(messageRow:mouseDown:)]) [self.delegate messageRow:self mouseDown:event];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if ([self.delegate respondsToSelector:@selector(messageRow:mouseDragged:)]) [self.delegate messageRow:self mouseDragged:event];
+}
+
 - (void)mouseUp:(NSEvent *)event {
+    if ([self.delegate respondsToSelector:@selector(messageRow:mouseUp:)] && [self.delegate messageRow:self mouseUp:event]) return;
     // A double click is one action: one Retry, one link opened.
     if (event.clickCount > 1) return;
     [self clickAt:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    if ([self.delegate respondsToSelector:@selector(messageRow:rightMouseDown:)]) [self.delegate messageRow:self rightMouseDown:event];
+    else [super rightMouseDown:event];
 }
 
 - (void)clickAt:(NSPoint)point {
@@ -354,7 +382,7 @@ static const CGFloat kEphemeralIcon = 13, kEphemeralIconTop = 3;
         SNDrawText(layout.time, font, SNLegacyForegroundMaxSolid, SNMessageLineHeight, NSTextAlignmentRight, 1, layout.compactTimeRect);
         if (_part == SNRowPartTime) [self underline:layout.compactTimeBox font:font color:SNLegacyForegroundMaxSolid];
     }
-    [layout.body drawAtPoint:layout.bodyOrigin hovered:_target images:self.imageHolder];
+    [layout.body drawAtPoint:layout.bodyOrigin hovered:_target selection:_selectedRange images:self.imageHolder];
     if (!NSIsEmptyRect(layout.failedRect)) [self drawFailedLine:layout];
 }
 

@@ -78,7 +78,7 @@ SN_TEST(ShellShowsTheHandOnlyWhereSlackDoes) {
     SNExpect(CursorOver(reacted.pills.firstObject) == hand, "a reaction pill inside a message");
     SNExpect(CursorOver(threaded.replyBar) == hand, "the reply bar");
     SNExpect(BodyCursor(linked, YES) == hand, "a link or mention in a message");
-    SNExpect(BodyCursor(linked, NO) == NSNull.null, "the arrow over plain message text");
+    SNExpect(BodyCursor(linked, NO) == NSCursor.IBeamCursor, "the I-beam over plain selectable message text");
     SNMessageRowView *first;
     for (SNMessageRowView *candidate in Visible(pane.list, SNMessageRowView.class))
         if (!candidate.layout.continuation) first = candidate;

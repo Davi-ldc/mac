@@ -290,22 +290,41 @@ static void DrawPill(NSString *label, NSRect rect) {
 @end
 
 @interface SNMessageListDocumentView : NSView
+@property (nonatomic, weak, nullable) SNMessageListView *list;
+@end
+
+@interface SNMessageListView () <SNMessageRowDelegate, NSUserInterfaceValidations>
+- (void)beginSelectionAtWindowPoint:(NSPoint)winPoint clickCount:(NSInteger)clickCount modifiers:(NSEventModifierFlags)modifiers;
+- (void)dragSelectionToWindowPoint:(NSPoint)winPoint;
+- (BOOL)endSelectionAtWindowPoint:(NSPoint)winPoint;
+- (void)showContextMenuAtWindowPoint:(NSPoint)winPoint forMessage:(nullable SNMessage *)message;
 @end
 
 @implementation SNMessageListDocumentView
 - (BOOL)isFlipped { return YES; }
+- (void)mouseDown:(NSEvent *)event {
+    [self.list beginSelectionAtWindowPoint:event.locationInWindow clickCount:event.clickCount modifiers:event.modifierFlags];
+}
+- (void)mouseDragged:(NSEvent *)event {
+    [self.list dragSelectionToWindowPoint:event.locationInWindow];
+}
+- (void)mouseUp:(NSEvent *)event {
+    [self.list endSelectionAtWindowPoint:event.locationInWindow];
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [self.list showContextMenuAtWindowPoint:event.locationInWindow forMessage:nil];
+}
 @end
 
 #pragma mark List
-
-@interface SNMessageListView () <SNMessageRowDelegate>
-@end
 
 static BOOL SameID(NSString *a, NSString *b) { return a == b || [a isEqualToString:b]; }
 
 /// Conversations and threads the reader marked unread (from either column): no list marks them
 /// read again until one shows them anew.
 static NSMutableSet<NSString *> *heldReads;
+/// Only one message list (channel or thread) holds an active text selection at a time.
+static __weak SNMessageListView *sActiveSelectionList;
 
 @implementation SNMessageListView {
     SNMessageListMode _mode;
@@ -337,6 +356,14 @@ static NSMutableSet<NSString *> *heldReads;
     BOOL _viewsStale;
     NSMutableSet<NSString *> *_staleKeys;
     BOOL _holdHover, _olderArmed, _newerArmed, _jumpShown, _keepingPlace, _jumpToLatestPending;
+    /// Single- and multi-message text selection state (keyed by item->key + UTF-16 offset).
+    NSString *_selAnchorKey, *_selHeadKey;
+    NSUInteger _selAnchorOffset, _selHeadOffset;
+    NSRange _selAnchorRange;
+    NSPoint _dragStartDocPoint;
+    NSInteger _dragClickCount;
+    BOOL _draggingSelection, _didDragSelect;
+    NSTimer *_autoScrollTimer;
 }
 
 @synthesize editor = _editor;
@@ -365,6 +392,7 @@ static NSMutableSet<NSString *> *heldReads;
     _scroll.autohidesScrollers = YES;
     _scroll.contentView.postsBoundsChangedNotifications = YES;
     _document = [[SNMessageListDocumentView alloc] initWithFrame:self.bounds];
+    _document.list = self;
     _scroll.documentView = _document;
     [self addSubview:_scroll];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(scrolled:) name:NSViewBoundsDidChangeNotification object:_scroll.contentView];
@@ -392,7 +420,10 @@ static NSMutableSet<NSString *> *heldReads;
     return self;
 }
 
-- (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
+- (void)dealloc {
+    [_autoScrollTimer invalidate];
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
 
 - (BOOL)isFlipped { return YES; }
 - (NSScrollView *)scrollView { return _scroll; }
@@ -424,6 +455,7 @@ static NSMutableSet<NSString *> *heldReads;
     BOOL switched = !SameID(conversationID, _conversationID) || !SameID(threadTS, _threadTS);
     SNListPlace *place = switched ? nil : [self currentPlace];
     if (switched) {
+        [self clearSelection];
         _conversationID = [conversationID copy];
         _threadTS = [threadTS copy];
         [self hoverKey:nil];
@@ -974,6 +1006,7 @@ static NSMutableSet<NSString *> *heldReads;
         SNMessageRowView *row = (SNMessageRowView *)view;
         [row showMessage:item->message layout:[self layoutFor:item]];
         row.highlighted = [self isMessageHighlighted:item->message.ts];
+        row.selectedRange = [self selectedRangeForItem:item];
     }
 }
 
@@ -1018,6 +1051,7 @@ static void ClearLayerContents(NSView *view) {
     row.now = self.now;
     [row showMessage:item->message layout:[self layoutFor:item]];
     row.highlighted = [self isMessageHighlighted:item->message.ts];
+    row.selectedRange = [self selectedRangeForItem:item];
     row.hovered = [item->key isEqualToString:_hoveredKey];
     row.hidden = NO;
     MarkNeedsDisplay(row);
@@ -1084,6 +1118,7 @@ static void ClearLayerContents(NSView *view) {
 
 - (void)viewWillMoveToWindow:(NSWindow *)window {
     [super viewWillMoveToWindow:window];
+    if (!window) [self stopAutoScroll];
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification ]) {
         if (self.window) [center removeObserver:self name:name object:self.window];
@@ -1239,7 +1274,7 @@ static void ClearLayerContents(NSView *view) {
 }
 
 - (void)pointerAt:(NSPoint)point {
-    if (_holdHover) return;
+    if (_holdHover || _draggingSelection) return;
     // Over the action bar the row below it stays hovered, even where the bar overhangs the row above.
     if (!_actionBar.hidden && NSPointInRect(point, _actionBar.frame)) return;
     NSUInteger index = [self indexAtY:point.y];
@@ -1413,6 +1448,7 @@ static void ClearLayerContents(NSView *view) {
     };
     _editor.deleteRequested = ^(SNMessage *edited) { [weakSelf confirmDeleteOfMessage:edited]; };
     [_document addSubview:_editor positioned:NSWindowBelow relativeTo:_newDivider];
+    [self clearSelection];
     [self hoverKey:nil];
     [self relayoutKeepingPlace];
     [self scrollToShow:item];
@@ -1515,6 +1551,443 @@ static void ClearLayerContents(NSView *view) {
     [_layouts removeObjectForKey:row.message.identifier];
     [self relayoutKeepingPlace];
     [self tile];
+}
+
+- (void)messageRow:(SNMessageRowView *)row mouseDown:(NSEvent *)event {
+    [self beginSelectionAtWindowPoint:event.locationInWindow clickCount:event.clickCount modifiers:event.modifierFlags];
+}
+
+- (void)messageRow:(SNMessageRowView *)row mouseDragged:(NSEvent *)event {
+    [self dragSelectionToWindowPoint:event.locationInWindow];
+}
+
+- (BOOL)messageRow:(SNMessageRowView *)row mouseUp:(NSEvent *)event {
+    return [self endSelectionAtWindowPoint:event.locationInWindow];
+}
+
+- (void)messageRow:(SNMessageRowView *)row rightMouseDown:(NSEvent *)event {
+    [self showContextMenuAtWindowPoint:event.locationInWindow forMessage:row.message];
+}
+
+- (BOOL)messageRowIsSelectingText:(SNMessageRowView *)row {
+    return _draggingSelection && _didDragSelect;
+}
+
+#pragma mark Text selection
+
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    SEL action = item.action;
+    if (action == @selector(copy:)) return self.hasSelection;
+    if (action == @selector(selectAll:)) return _messages.count > 0;
+    return NO;
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.window.firstResponder == self) {
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        if (mods == NSEventModifierFlagCommand) {
+            NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+            if ([chars isEqualToString:@"c"] && self.hasSelection) {
+                [self copy:self];
+                return YES;
+            }
+            if ([chars isEqualToString:@"a"] && _messages.count > 0) {
+                [self selectAll:self];
+                return YES;
+            }
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 53 && self.hasSelection) {
+        [self clearSelection];
+        return;
+    }
+    [super keyDown:event];
+}
+
+- (BOOL)orderedSelectionStartIndex:(NSUInteger *)outStartIdx
+                       startOffset:(NSUInteger *)outStartOff
+                          endIndex:(NSUInteger *)outEndIdx
+                         endOffset:(NSUInteger *)outEndOff {
+    if (!_selAnchorKey || !_selHeadKey) return NO;
+    SNListItem *anchor = _itemsByKey[_selAnchorKey];
+    SNListItem *head = _itemsByKey[_selHeadKey];
+    if (!anchor || !head || anchor->kind != SNItemMessage || head->kind != SNItemMessage) return NO;
+    NSUInteger sIdx = anchor->index, sOff = _selAnchorOffset;
+    NSUInteger eIdx = head->index, eOff = _selHeadOffset;
+    if (sIdx > eIdx || (sIdx == eIdx && sOff > eOff)) {
+        NSUInteger tIdx = sIdx, tOff = sOff;
+        sIdx = eIdx, sOff = eOff;
+        eIdx = tIdx, eOff = tOff;
+    }
+    if (sIdx == eIdx && sOff == eOff) return NO;
+    if (outStartIdx) *outStartIdx = sIdx;
+    if (outStartOff) *outStartOff = sOff;
+    if (outEndIdx) *outEndIdx = eIdx;
+    if (outEndOff) *outEndOff = eOff;
+    return YES;
+}
+
+- (BOOL)hasSelection {
+    return [self orderedSelectionStartIndex:NULL startOffset:NULL endIndex:NULL endOffset:NULL];
+}
+
+- (NSRange)selectedRangeForItem:(SNListItem *)item {
+    if (!item || item->kind != SNItemMessage) return NSMakeRange(NSNotFound, 0);
+    NSUInteger sIdx, sOff, eIdx, eOff;
+    if (![self orderedSelectionStartIndex:&sIdx startOffset:&sOff endIndex:&eIdx endOffset:&eOff]) return NSMakeRange(NSNotFound, 0);
+    if (item->index < sIdx || item->index > eIdx) return NSMakeRange(NSNotFound, 0);
+    NSUInteger len = [self layoutFor:item].body.selectableLength;
+    if (len == 0) return NSMakeRange(NSNotFound, 0);
+    if (sIdx == eIdx) {
+        NSUInteger a = MIN(sOff, len), b = MIN(eOff, len);
+        return b > a ? NSMakeRange(a, b - a) : NSMakeRange(NSNotFound, 0);
+    }
+    if (item->index == sIdx) {
+        NSUInteger a = MIN(sOff, len);
+        return len > a ? NSMakeRange(a, len - a) : NSMakeRange(NSNotFound, 0);
+    }
+    if (item->index == eIdx) {
+        NSUInteger b = MIN(eOff, len);
+        return b > 0 ? NSMakeRange(0, b) : NSMakeRange(NSNotFound, 0);
+    }
+    return NSMakeRange(0, len);
+}
+
+- (void)applySelectionToVisibleRows {
+    for (NSString *key in _visible) {
+        NSView *view = _visible[key];
+        if (![view isKindOfClass:SNMessageRowView.class]) continue;
+        SNListItem *item = _itemsByKey[key];
+        ((SNMessageRowView *)view).selectedRange = [self selectedRangeForItem:item];
+    }
+}
+
+- (void)claimActiveSelection {
+    if (sActiveSelectionList && sActiveSelectionList != self) [sActiveSelectionList clearSelection];
+    sActiveSelectionList = self;
+}
+
+- (void)clearSelection {
+    [self stopAutoScroll];
+    _draggingSelection = NO;
+    _didDragSelect = NO;
+    if (!_selAnchorKey && !_selHeadKey) return;
+    _selAnchorKey = nil;
+    _selHeadKey = nil;
+    _selAnchorOffset = 0;
+    _selHeadOffset = 0;
+    _selAnchorRange = NSMakeRange(NSNotFound, 0);
+    if (sActiveSelectionList == self) sActiveSelectionList = nil;
+    [self applySelectionToVisibleRows];
+}
+
+- (NSString *)selectedText {
+    NSUInteger sIdx, sOff, eIdx, eOff;
+    if (![self orderedSelectionStartIndex:&sIdx startOffset:&sOff endIndex:&eIdx endOffset:&eOff]) return @"";
+    NSMutableString *out = [NSMutableString new];
+    for (NSUInteger i = sIdx; i <= eIdx && i < _items.count; i++) {
+        SNListItem *item = _items[i];
+        if (item->kind != SNItemMessage) continue;
+        NSRange range = [self selectedRangeForItem:item];
+        if (range.location == NSNotFound || range.length == 0) continue;
+        NSString *piece = [[self layoutFor:item].body textInRange:range];
+        if (!piece.length) continue;
+        if (out.length) [out appendString:@"\n"];
+        [out appendString:piece];
+    }
+    return out;
+}
+
+- (IBAction)copy:(id)sender {
+    NSString *text = self.selectedText;
+    if (!text.length) return;
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+}
+
+- (IBAction)selectAll:(id)sender {
+    SNListItem *first = nil, *last = nil;
+    NSUInteger lastLen = 0;
+    for (SNListItem *item in _items) {
+        if (item->kind != SNItemMessage) continue;
+        NSUInteger len = [self layoutFor:item].body.selectableLength;
+        if (len == 0) continue;
+        if (!first) first = item;
+        last = item;
+        lastLen = len;
+    }
+    if (!first || !last) return;
+    [self claimActiveSelection];
+    _selAnchorKey = first->key;
+    _selAnchorOffset = 0;
+    _selHeadKey = last->key;
+    _selHeadOffset = lastLen;
+    _selAnchorRange = NSMakeRange(0, 0);
+    [self applySelectionToVisibleRows];
+    if (self.window) [self.window makeFirstResponder:self];
+}
+
+- (BOOL)textLocationAtDocumentPoint:(NSPoint)docPoint outKey:(NSString **)outKey outOffset:(NSUInteger *)outOffset {
+    if (!_items.count) return NO;
+    // Clamp above first item or below last item to the nearest selectable message boundary.
+    if (docPoint.y < _items.firstObject->top) {
+        for (SNListItem *item in _items) {
+            if (item->kind == SNItemMessage && [self layoutFor:item].body.selectableLength > 0) {
+                if (outKey) *outKey = item->key;
+                if (outOffset) *outOffset = 0;
+                return YES;
+            }
+        }
+        return NO;
+    }
+    SNListItem *tail = _items.lastObject;
+    if (docPoint.y >= tail->top + tail->height) {
+        for (NSInteger i = (NSInteger)_items.count - 1; i >= 0; i--) {
+            SNListItem *item = _items[(NSUInteger)i];
+            if (item->kind == SNItemMessage) {
+                NSUInteger len = [self layoutFor:item].body.selectableLength;
+                if (len > 0) {
+                    if (outKey) *outKey = item->key;
+                    if (outOffset) *outOffset = len;
+                    return YES;
+                }
+            }
+        }
+        return NO;
+    }
+
+    NSUInteger idx = MIN([self indexAtY:docPoint.y], _items.count - 1);
+    SNListItem *hit = _items[idx];
+    if (hit->kind == SNItemMessage) {
+        SNMessageLayout *layout = [self layoutFor:hit];
+        if (layout.body.selectableLength > 0) {
+            CGPoint bodyPt = CGPointMake(docPoint.x - layout.bodyOrigin.x, docPoint.y - hit->top - layout.bodyOrigin.y);
+            NSUInteger off = [layout.body characterIndexAtPoint:bodyPt];
+            if (off != NSNotFound) {
+                if (outKey) *outKey = hit->key;
+                if (outOffset) *outOffset = off;
+                return YES;
+            }
+        }
+    }
+
+    // Over a day/replies divider or image-only message: snap cleanly to the nearest selectable message.
+    BOOL preferBefore = docPoint.y < hit->top + hit->height * 0.5;
+    for (int pass = 0; pass < 2; pass++) {
+        BOOL searchBefore = (pass == 0) ? preferBefore : !preferBefore;
+        if (searchBefore) {
+            for (NSInteger i = (NSInteger)idx - 1; i >= 0; i--) {
+                SNListItem *item = _items[(NSUInteger)i];
+                if (item->kind == SNItemMessage) {
+                    NSUInteger len = [self layoutFor:item].body.selectableLength;
+                    if (len > 0) {
+                        if (outKey) *outKey = item->key;
+                        if (outOffset) *outOffset = len;
+                        return YES;
+                    }
+                }
+            }
+        } else {
+            for (NSUInteger i = idx + 1; i < _items.count; i++) {
+                SNListItem *item = _items[i];
+                if (item->kind == SNItemMessage && [self layoutFor:item].body.selectableLength > 0) {
+                    if (outKey) *outKey = item->key;
+                    if (outOffset) *outOffset = 0;
+                    return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+- (void)beginSelectionAtWindowPoint:(NSPoint)winPoint clickCount:(NSInteger)clickCount modifiers:(NSEventModifierFlags)modifiers {
+    NSPoint docPoint = [_document convertPoint:winPoint fromView:nil];
+    NSString *key = nil;
+    NSUInteger offset = 0;
+    if (![self textLocationAtDocumentPoint:docPoint outKey:&key outOffset:&offset]) {
+        [self clearSelection];
+        return;
+    }
+
+    _dragStartDocPoint = docPoint;
+    _dragClickCount = MAX(1, clickCount);
+    _draggingSelection = YES;
+    _didDragSelect = NO;
+
+    BOOL shiftExtend = (modifiers & NSEventModifierFlagShift) != 0 && _selAnchorKey != nil && _itemsByKey[_selAnchorKey] != nil;
+    if (shiftExtend) {
+        [self claimActiveSelection];
+        _selHeadKey = key;
+        _selHeadOffset = offset;
+        _didDragSelect = YES;
+        [self applySelectionToVisibleRows];
+        if (self.window && self.hasSelection) [self.window makeFirstResponder:self];
+        return;
+    }
+
+    if (clickCount >= 2) {
+        SNListItem *item = _itemsByKey[key];
+        SNRenderLayout *body = item ? [self layoutFor:item].body : nil;
+        NSRange unit = (clickCount == 2) ? [body wordRangeAtIndex:offset] : [body paragraphRangeAtIndex:offset];
+        if (unit.location != NSNotFound && unit.length > 0) {
+            [self claimActiveSelection];
+            _selAnchorKey = key;
+            _selAnchorOffset = unit.location;
+            _selHeadKey = key;
+            _selHeadOffset = NSMaxRange(unit);
+            _selAnchorRange = unit;
+            _didDragSelect = YES;
+            [self applySelectionToVisibleRows];
+            if (self.window) [self.window makeFirstResponder:self];
+            return;
+        }
+    }
+
+    // Plain single click: place collapsed anchor and clear any old highlight without stealing focus yet.
+    _selAnchorKey = key;
+    _selAnchorOffset = offset;
+    _selHeadKey = key;
+    _selHeadOffset = offset;
+    _selAnchorRange = NSMakeRange(offset, 0);
+    if (sActiveSelectionList == self) sActiveSelectionList = nil;
+    [self applySelectionToVisibleRows];
+}
+
+- (void)dragSelectionToWindowPoint:(NSPoint)winPoint {
+    if (!_draggingSelection) return;
+    NSPoint docPoint = [_document convertPoint:winPoint fromView:nil];
+    if (!_didDragSelect) {
+        if (hypot(docPoint.x - _dragStartDocPoint.x, docPoint.y - _dragStartDocPoint.y) < 3.0) return;
+        _didDragSelect = YES;
+        [self claimActiveSelection];
+        if (self.window) [self.window makeFirstResponder:self];
+    }
+
+    NSString *key = nil;
+    NSUInteger offset = 0;
+    if ([self textLocationAtDocumentPoint:docPoint outKey:&key outOffset:&offset]) {
+        if (_dragClickCount >= 2 && _selAnchorKey && _selAnchorRange.location != NSNotFound) {
+            SNListItem *anchorItem = _itemsByKey[_selAnchorKey];
+            SNListItem *curItem = _itemsByKey[key];
+            SNRenderLayout *curBody = curItem ? [self layoutFor:curItem].body : nil;
+            NSRange curUnit = (_dragClickCount == 2) ? [curBody wordRangeAtIndex:offset] : [curBody paragraphRangeAtIndex:offset];
+            if (curUnit.location == NSNotFound) curUnit = NSMakeRange(offset, 0);
+            if (anchorItem && curItem) {
+                BOOL beforeAnchor = (curItem->index < anchorItem->index) ||
+                                    (curItem->index == anchorItem->index && curUnit.location < _selAnchorRange.location);
+                BOOL afterAnchor = (curItem->index > anchorItem->index) ||
+                                   (curItem->index == anchorItem->index && NSMaxRange(curUnit) > NSMaxRange(_selAnchorRange));
+                if (beforeAnchor) {
+                    _selAnchorOffset = NSMaxRange(_selAnchorRange);
+                    _selHeadKey = key;
+                    _selHeadOffset = curUnit.location;
+                } else if (afterAnchor) {
+                    _selAnchorOffset = _selAnchorRange.location;
+                    _selHeadKey = key;
+                    _selHeadOffset = NSMaxRange(curUnit);
+                } else {
+                    _selAnchorOffset = _selAnchorRange.location;
+                    _selHeadKey = _selAnchorKey;
+                    _selHeadOffset = NSMaxRange(_selAnchorRange);
+                }
+            }
+        } else {
+            _selHeadKey = key;
+            _selHeadOffset = offset;
+        }
+        [self claimActiveSelection];
+        [self applySelectionToVisibleRows];
+    }
+
+    NSPoint inSelf = [self convertPoint:winPoint fromView:nil];
+    if (inSelf.y < 24 || inSelf.y > NSHeight(self.bounds) - 24) {
+        if (!_autoScrollTimer) {
+            __weak SNMessageListView *weakSelf = self;
+            _autoScrollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *timer) {
+                [weakSelf autoScrollTick];
+            }];
+        }
+    } else {
+        [self stopAutoScroll];
+    }
+}
+
+- (void)autoScrollTick {
+    if (!_draggingSelection || !self.window) {
+        [self stopAutoScroll];
+        return;
+    }
+    NSPoint winPt = self.window.mouseLocationOutsideOfEventStream;
+    NSPoint inSelf = [self convertPoint:winPt fromView:nil];
+    CGFloat delta = 0;
+    if (inSelf.y < 24) delta = -MAX(2, MIN(18, (24 - inSelf.y) * 0.35));
+    else if (inSelf.y > NSHeight(self.bounds) - 24) delta = MAX(2, MIN(18, (inSelf.y - (NSHeight(self.bounds) - 24)) * 0.35));
+    if (delta == 0) {
+        [self stopAutoScroll];
+        return;
+    }
+    CGFloat nextY = NSMinY(_scroll.contentView.bounds) + delta;
+    [self scrollToOffset:nextY];
+    [self dragSelectionToWindowPoint:winPt];
+}
+
+- (void)stopAutoScroll {
+    [_autoScrollTimer invalidate];
+    _autoScrollTimer = nil;
+}
+
+- (BOOL)endSelectionAtWindowPoint:(NSPoint)winPoint {
+    [self stopAutoScroll];
+    BOOL wasDrag = _didDragSelect;
+    _draggingSelection = NO;
+    _didDragSelect = NO;
+    if (wasDrag && self.hasSelection) {
+        if (self.window) [self.window makeFirstResponder:self];
+        [self hoverFromMouse];
+        return YES;
+    }
+    [self clearSelection];
+    [self hoverFromMouse];
+    return NO;
+}
+
+- (void)showContextMenuAtWindowPoint:(NSPoint)winPoint forMessage:(SNMessage *)message {
+    NSPoint docPoint = [_document convertPoint:winPoint fromView:nil];
+    SNMessage *targetMessage = message;
+    if (!targetMessage && _items.count) {
+        NSUInteger idx = [self indexAtY:docPoint.y];
+        if (idx < _items.count && docPoint.y >= _items[idx]->top && _items[idx]->kind == SNItemMessage) {
+            targetMessage = _items[idx]->message;
+        }
+    }
+    NSMutableArray<SNMenuItem *> *items = [NSMutableArray new];
+    __weak SNMessageListView *weakSelf = self;
+    BOOL hasSel = self.hasSelection;
+    if (hasSel) {
+        SNMenuItem *copyItem = [SNMenuItem itemWithTitle:SNLocalized(@"channel.header.copy") action:^{ [weakSelf copy:nil]; }];
+        copyItem.icon = @"copy";
+        copyItem.iconSize = 18;
+        copyItem.shortcut = @"⌘C";
+        [items addObject:copyItem];
+    }
+    if (targetMessage && targetMessage.sendState == SNMessageSent && !targetMessage.isEphemeral) {
+        if (hasSel) [items addObject:[SNMenuItem separator]];
+        [items addObjectsFromArray:[self menuItemsForMessage:targetMessage]];
+    }
+    if (!items.count) return;
+    SNMenu *menu = [[SNMenu alloc] initWithItems:items width:0];
+    NSRect anchor = NSMakeRect(docPoint.x, docPoint.y, 1, 1);
+    [self holdHoverUntilClosed:^(void (^released)(void)) {
+        SNPopover *popover = [menu showForRect:anchor inView:self->_document placement:SNPlacementBelow];
+        popover.onClose = released;
+    }];
 }
 
 @end

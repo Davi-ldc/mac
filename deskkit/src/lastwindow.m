@@ -14,7 +14,7 @@ static NSMutableDictionary<NSNumber *, NSDate *> *standardSince;
 static NSDate *startedAt;
 
 static NSSet<NSString *> *KeepRunning(void) {
-    return [NSSet setWithObjects:@"com.apple.finder", @"com.mitchellh.ghostty", nil];
+    return [NSSet setWithObjects:@"com.apple.finder", @"com.mitchellh.ghostty", @"com.superlogical.rex", nil];
 }
 
 static BOOL Settled(NSRunningApplication *app) {

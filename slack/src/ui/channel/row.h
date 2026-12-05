@@ -27,6 +27,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)messageRow:(SNMessageRowView *)row setItems:(NSArray<NSString *> *)keys expanded:(BOOL)expanded;
 /// A file changed size (a snippet expanded or collapsed): lay the message out again.
 - (void)messageRowNeedsLayout:(SNMessageRowView *)row;
+@optional
+/// Pointer events forwarded to the list for single- and multi-message text selection.
+- (void)messageRow:(SNMessageRowView *)row mouseDown:(NSEvent *)event;
+- (void)messageRow:(SNMessageRowView *)row mouseDragged:(NSEvent *)event;
+/// YES when the mouse-up completed a text selection (suppresses link/avatar activation).
+- (BOOL)messageRow:(SNMessageRowView *)row mouseUp:(NSEvent *)event;
+- (void)messageRow:(SNMessageRowView *)row rightMouseDown:(NSEvent *)event;
+- (BOOL)messageRowIsSelectingText:(SNMessageRowView *)row;
 @end
 
 @interface SNMessageRowView : NSView
@@ -40,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, getter=isHovered) BOOL hovered;
 /// The message whose thread is open beside the list (Slack's active-thread tint).
 @property (nonatomic) BOOL highlighted;
+/// Selected UTF-16 character range inside `layout.body` (`{NSNotFound, 0}` when unselected).
+@property (nonatomic) NSRange selectedRange;
 @property (nonatomic, weak, nullable) id<SNMessageRowDelegate> delegate;
 /// The clock the reply bar's "last reply" is worded against.
 @property (nonatomic) NSDate *now;

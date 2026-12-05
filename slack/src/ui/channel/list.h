@@ -108,6 +108,12 @@ typedef NS_ENUM(NSInteger, SNMessageListMode) {
 @property (nonatomic, readonly, nullable) SNMessageEditor *editor;
 /// The delete confirmation with the message in it; deletes when confirmed.
 - (void)confirmDeleteOfMessage:(SNMessage *)message;
+/// Current text selection across one or more messages in this list.
+@property (nonatomic, readonly) BOOL hasSelection;
+@property (nonatomic, readonly) NSString *selectedText;
+- (void)clearSelection;
+- (IBAction)copy:(nullable id)sender;
+- (IBAction)selectAll:(nullable id)sender;
 @end
 
 NS_ASSUME_NONNULL_END

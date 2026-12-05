@@ -1,7 +1,7 @@
-// Owns Ghostty-only behaviour: cmd+q quits it only after being held, cmd+v pastes a copied
-// image, and cmd+e terminates the focused terminal's process tree so Ghostty closes the
-// surface permanently instead of holding it on the undo stack. All follow the front app, so
-// nothing changes while another app is in front.
+// Owns terminal-only behaviour for Ghostty and Rex: cmd+q quits only after being held,
+// cmd+v pastes a copied image as ctrl+v for Claude Code, and in Ghostty cmd+e terminates
+// the focused terminal's process tree so it closes permanently instead of holding it on the
+// undo stack (Rex handles cmd+e natively in init.lua). All follow the front app.
 #import <AppKit/AppKit.h>
 #import <errno.h>
 #import <signal.h>
@@ -15,12 +15,18 @@
 #import "hotkey.h"
 
 static NSString *const kGhostty = @"com.mitchellh.ghostty";
+static NSString *const kRex = @"com.superlogical.rex";
 static const NSTimeInterval kQuitHoldSeconds = 0.35;
+
+static BOOL IsManagedTerminal(NSString *_Nullable bundleIdentifier) {
+    return [bundleIdentifier isEqualToString:kGhostty] || [bundleIdentifier isEqualToString:kRex];
+}
 
 #pragma mark Hold to quit
 
 static DKHotkey *quitKey;
 static NSTimer *quitTimer;
+static NSString *quitBundle;
 
 static void CancelQuit(void) {
     [quitTimer invalidate];
@@ -28,21 +34,28 @@ static void CancelQuit(void) {
     DKHideAlert();
 }
 
-// The shortcut exists only while Ghostty is in front, so cmd+q stays normal elsewhere.
-static void FollowQuit(BOOL ghostty) {
-    if (ghostty && !quitKey) {
-        quitKey = [DKHotkey key:kVK_ANSI_Q modifiers:cmdKey handler:^(BOOL pressed) {
-            // Every press starts a new hold; a timer left from an earlier one would quit early.
-            CancelQuit();
-            if (!pressed) return;
-            DKShowAlert(@"hold", kQuitHoldSeconds);
-            quitTimer = [NSTimer scheduledTimerWithTimeInterval:kQuitHoldSeconds repeats:NO block:^(NSTimer *t) {
+// The shortcut exists only while Ghostty or Rex is in front, so cmd+q stays normal elsewhere.
+static void FollowQuit(NSString *_Nullable bundleIdentifier) {
+    if (bundleIdentifier) {
+        if (![quitBundle isEqualToString:bundleIdentifier]) CancelQuit();
+        quitBundle = bundleIdentifier;
+        if (!quitKey) {
+            quitKey = [DKHotkey key:kVK_ANSI_Q modifiers:cmdKey handler:^(BOOL pressed) {
+                // Every press starts a new hold; a timer left from an earlier one would quit early.
                 CancelQuit();
-                [[NSRunningApplication runningApplicationsWithBundleIdentifier:kGhostty].firstObject terminate];
+                if (!pressed) return;
+                NSString *target = quitBundle;
+                DKShowAlert(@"hold", kQuitHoldSeconds);
+                quitTimer = [NSTimer scheduledTimerWithTimeInterval:kQuitHoldSeconds repeats:NO block:^(NSTimer *t) {
+                    CancelQuit();
+                    if (target)
+                        [[NSRunningApplication runningApplicationsWithBundleIdentifier:target].firstObject terminate];
+                }];
             }];
-        }];
-    } else if (!ghostty && quitKey) {
+        }
+    } else if (quitKey) {
         CancelQuit();
+        quitBundle = nil;
         [quitKey unregister];
         quitKey = nil;
     }
@@ -50,14 +63,14 @@ static void FollowQuit(BOOL ghostty) {
 
 #pragma mark Image paste
 
-// Ghostty's cmd+v pastes text only, while Claude Code reads an image from the clipboard on
-// ctrl+v. So while Ghostty is in front and the clipboard holds an image and no text, cmd+v
-// goes on as ctrl+v. The tap sees key presses only while Ghostty is in front, and lets
-// every other one through untouched. A paste deskkit sends itself (paste.m) asks
-// DKPasteModifier for its keystroke and needs no rewriting.
+// Ghostty and Rex paste text only on cmd+v, while Claude Code reads an image from the
+// clipboard on ctrl+v. So while either terminal is in front and the clipboard holds an image
+// and no text, cmd+v goes on as ctrl+v. The tap sees key presses only while a managed
+// terminal is in front, and lets every other one through untouched. A paste deskkit sends
+// itself (paste.m) asks DKPasteModifier for its keystroke and needs no rewriting.
 
 static CFMachPortRef pasteTap;
-static BOOL ghosttyInFront;
+static BOOL terminalInFront;
 /// The v key went down as ctrl+v, so its release is sent as ctrl+v too.
 static BOOL rewriting;
 
@@ -72,14 +85,14 @@ BOOL DKPasteboardHoldsOnlyImage(NSPasteboard *pasteboard) {
 }
 
 CGEventFlags DKPasteModifier(NSString *bundleIdentifier, NSPasteboard *pasteboard) {
-    BOOL image = [bundleIdentifier isEqualToString:kGhostty] && DKPasteboardHoldsOnlyImage(pasteboard);
+    BOOL image = IsManagedTerminal(bundleIdentifier) && DKPasteboardHoldsOnlyImage(pasteboard);
     return image ? kCGEventFlagMaskControl : kCGEventFlagMaskCommand;
 }
 
 static CGEventRef RewritePaste(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
     // The system turns off a tap it thinks is too slow; it stays on only while it is needed.
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        CGEventTapEnable(pasteTap, ghosttyInFront);
+        CGEventTapEnable(pasteTap, terminalInFront);
         return event;
     }
     if (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) != kVK_ANSI_V) return event;
@@ -90,7 +103,7 @@ static CGEventRef RewritePaste(CGEventTapProxy proxy, CGEventType type, CGEventR
     } else {
         const CGEventFlags modifiers =
             kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift;
-        rewriting = ghosttyInFront && (flags & modifiers) == kCGEventFlagMaskCommand &&
+        rewriting = terminalInFront && (flags & modifiers) == kCGEventFlagMaskCommand &&
                     DKPasteboardHoldsOnlyImage(NSPasteboard.generalPasteboard);
         if (!rewriting) return event;
     }
@@ -99,10 +112,10 @@ static CGEventRef RewritePaste(CGEventTapProxy proxy, CGEventType type, CGEventR
 }
 
 // Making the tap needs Accessibility; without it this is tried again on the next switch to
-// Ghostty or change of the permission.
-static void FollowPaste(BOOL ghostty) {
-    ghosttyInFront = ghostty;
-    if (ghostty && !pasteTap) {
+// Ghostty or Rex, or on a change of the permission.
+static void FollowPaste(BOOL terminal) {
+    terminalInFront = terminal;
+    if (terminal && !pasteTap) {
         pasteTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
                                     CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp), RewritePaste, NULL);
         if (!pasteTap) return;
@@ -110,7 +123,7 @@ static void FollowPaste(BOOL ghostty) {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         CFRelease(source);
     }
-    if (pasteTap) CGEventTapEnable(pasteTap, ghostty);
+    if (pasteTap) CGEventTapEnable(pasteTap, terminal);
 }
 
 #pragma mark Force close surface
@@ -473,9 +486,11 @@ static void FollowForceClose(BOOL ghostty) {
 #pragma mark Following the front app
 
 static void Follow(NSRunningApplication *front) {
-    BOOL ghostty = [front.bundleIdentifier isEqualToString:kGhostty];
-    FollowQuit(ghostty);
-    FollowPaste(ghostty);
+    NSString *bundleID = front.bundleIdentifier;
+    BOOL ghostty = [bundleID isEqualToString:kGhostty];
+    BOOL terminal = IsManagedTerminal(bundleID);
+    FollowQuit(terminal ? bundleID : nil);
+    FollowPaste(terminal);
     FollowForceClose(ghostty);
 }
 

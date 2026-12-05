@@ -409,10 +409,12 @@ static void TestImagePaste(void) {
     [board setString:@"text" forType:NSPasteboardTypeString];
     Expect(!DKPasteboardHoldsOnlyImage(board), "text keeps cmd+v");
     Expect(DKPasteModifier(@"com.mitchellh.ghostty", board) == kCGEventFlagMaskCommand, "which is also what the history sends Ghostty for text");
+    Expect(DKPasteModifier(@"com.superlogical.rex", board) == kCGEventFlagMaskCommand, "and what the history sends Rex for text");
     [board clearContents];
     [board setData:TinyImage(NSBitmapImageFileTypePNG) forType:NSPasteboardTypePNG];
     [board setData:[NSData data] forType:@"local.deskkit.restored"];
     Expect(DKPasteModifier(@"com.mitchellh.ghostty", board) == kCGEventFlagMaskControl, "an image put back by the history goes to Ghostty as ctrl+v");
+    Expect(DKPasteModifier(@"com.superlogical.rex", board) == kCGEventFlagMaskControl, "an image put back by the history goes to Rex as ctrl+v");
     Expect(DKPasteModifier(@"com.apple.Notes", board) == kCGEventFlagMaskCommand, "and to any other app as cmd+v");
     [NSFileManager.defaultManager removeItemAtPath:path error:nil];
     [board releaseGlobally];

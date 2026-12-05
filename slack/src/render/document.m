@@ -333,6 +333,11 @@ BOOL SNDrawEmoji(NSString *name, CGFloat box, NSRect rect, SNImageHolder *images
   @public
     id line;
     CGPoint origin;
+    CGFloat top, height, width;
+    NSAttributedString *attributed;
+    NSRange lineRange;
+    NSUInteger docOffset, docLength, trailingBreaks;
+    BOOL selectable, startsParagraph;
 }
 @end
 
@@ -375,6 +380,7 @@ BOOL SNDrawEmoji(NSString *name, CGFloat box, NSRect rect, SNImageHolder *images
     NSMutableArray<SNLaidBox *> *_boxes;
     NSMutableArray<SNLaidPiece *> *_pieces;
     CGSize _size;
+    NSUInteger _selectableLength;
 }
 @end
 
@@ -445,19 +451,29 @@ static CGFloat LayoutText(SNRenderLayout *layout, NSAttributedString *text, SNTe
     CGFloat baseline = SNBaselineOffset(font, style.lineHeight), top = y;
     NSString *string = text.string;
     CFIndex start = 0, length = (CFIndex)text.length;
+    SNLaidLine *lastLaid = nil;
     while (start < length) {
         CFIndex count = MAX(1, CTTypesetterSuggestLineBreak(typesetter, start, MAX(1, width)));
         if ([string characterAtIndex:(NSUInteger)start] == '\n' && start > 0) {
             // A line holding only the break: the empty line between paragraphs.
             top += kParagraphBreak;
             start += 1;
+            if (lastLaid) lastLaid->trailingBreaks += 1;
             continue;
         }
         CTLineRef line = CTTypesetterCreateLine(typesetter, CFRangeMake(start, count));
         SNLaidLine *laid = [SNLaidLine new];
         laid->line = CFBridgingRelease(line);
         laid->origin = CGPointMake(x, top + baseline);
+        laid->top = top;
+        laid->height = style.lineHeight;
+        laid->width = (CGFloat)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        laid->attributed = text;
+        laid->lineRange = NSMakeRange((NSUInteger)start, (NSUInteger)count);
+        laid->selectable = YES;
+        laid->startsParagraph = (start == 0) || ([string characterAtIndex:(NSUInteger)(start - 1)] == '\n');
         [layout->_lines addObject:laid];
+        lastLaid = laid;
         CollectPieces(layout, line, laid->origin, top, style.lineHeight);
         top += style.lineHeight;
         start += count;
@@ -802,14 +818,43 @@ typedef NS_ENUM(NSInteger, SNGroupKind) { SNGroupQuote, SNGroupAttachment, SNGro
     layout->_pieces = [NSMutableArray new];
     CGFloat height = LayoutBlocks(self.blocks, layout, 0, 0, width);
     layout->_size = CGSizeMake(width, ceil(height));
+
+    NSUInteger cursor = 0;
+    SNLaidLine *prev = nil;
+    for (SNLaidLine *laid in layout->_lines) {
+        if (!laid->selectable) continue;
+        if (prev) {
+            NSString *prevStr = prev->attributed.string;
+            BOOL prevEndedWithNL = prev->lineRange.length > 0 && [prevStr characterAtIndex:NSMaxRange(prev->lineRange) - 1] == '\n';
+            if (prev->attributed != laid->attributed && !prevEndedWithNL && prev->trailingBreaks == 0) {
+                prev->trailingBreaks = 1;
+            }
+            cursor += prev->trailingBreaks;
+        }
+        laid->docOffset = cursor;
+        laid->docLength = laid->lineRange.length;
+        cursor += laid->docLength;
+        prev = laid;
+    }
+    layout->_selectableLength = cursor;
     return layout;
 }
 
 @end
 
+static const SNColorToken kTextSelectionFill = 0x1d70b880;
+
+static NSUInteger LineUsableLength(SNLaidLine *laid) {
+    NSString *s = laid->attributed.string;
+    NSUInteger len = laid->lineRange.length;
+    while (len > 0 && [s characterAtIndex:laid->lineRange.location + len - 1] == '\n') len--;
+    return len;
+}
+
 @implementation SNRenderLayout
 
 - (NSUInteger)lineCount { return _lines.count; }
+- (NSUInteger)selectableLength { return _selectableLength; }
 
 static void AddRoundedRect(CGContextRef context, CGRect rect, CGFloat radius) {
     radius = MIN(radius, MIN(rect.size.width, rect.size.height) / 2);
@@ -850,6 +895,10 @@ static void DrawImage(CGContextRef context, CGImageRef image, CGRect rect, CGFlo
 }
 
 - (void)drawAtPoint:(CGPoint)origin hovered:(SNRenderTarget *)hovered images:(SNImageHolder *)images {
+    [self drawAtPoint:origin hovered:hovered selection:NSMakeRange(NSNotFound, 0) images:images];
+}
+
+- (void)drawAtPoint:(CGPoint)origin hovered:(SNRenderTarget *)hovered selection:(NSRange)selection images:(SNImageHolder *)images {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
     if (!context) return;
     CGContextSaveGState(context);
@@ -877,6 +926,35 @@ static void DrawImage(CGContextRef context, CGImageRef image, CGRect rect, CGFlo
             SNInlineIcon *icon = piece->icon;
             CGFloat glyph = icon.size;
             SNDrawIcon(icon.name, glyph, icon.color, NSMakeRect(piece->rect.origin.x + icon.inset, CGRectGetMidY(piece->rect) - glyph / 2, glyph, glyph));
+        }
+    }
+
+    // Selection highlights sit under the text runs so glyphs and inline styles remain crisp.
+    if (selection.location != NSNotFound && selection.length > 0 && _selectableLength > 0) {
+        NSUInteger selStart = MIN(selection.location, _selectableLength);
+        NSUInteger selEnd = MIN(NSMaxRange(selection), _selectableLength);
+        if (selEnd > selStart) {
+            CGContextSetFillColorWithColor(context, SNCGColor(kTextSelectionFill));
+            for (SNLaidLine *laid in _lines) {
+                if (!laid->selectable) continue;
+                NSUInteger lineStart = laid->docOffset;
+                NSUInteger lineEnd = laid->docOffset + laid->docLength;
+                if (selEnd <= lineStart || selStart >= lineEnd) continue;
+                NSUInteger usable = LineUsableLength(laid);
+                NSUInteger localStart = MIN(MAX(selStart, lineStart) - lineStart, usable);
+                NSUInteger localEnd = MIN(MIN(selEnd, lineEnd) - lineStart, usable);
+                CTLineRef ctLine = (__bridge CTLineRef)laid->line;
+                CGFloat x0 = laid->origin.x + (CGFloat)CTLineGetOffsetForStringIndex(ctLine, (CFIndex)(laid->lineRange.location + localStart), NULL);
+                CGFloat x1 = laid->origin.x + (CGFloat)CTLineGetOffsetForStringIndex(ctLine, (CFIndex)(laid->lineRange.location + localEnd), NULL);
+                if (x1 < x0) {
+                    CGFloat tmp = x0;
+                    x0 = x1;
+                    x1 = tmp;
+                }
+                CGFloat drawW = x1 - x0;
+                if (drawW < 4 && selEnd > lineEnd) drawW = 4;
+                if (drawW > 0) CGContextFillRect(context, CGRectMake(floor(x0), laid->top, ceil(drawW), laid->height));
+            }
         }
     }
 
@@ -921,6 +999,201 @@ static void DrawImage(CGContextRef context, CGImageRef image, CGRect rect, CGFlo
     for (SNLaidPiece *piece in _pieces)
         if ([piece->target isEqual:target]) rect = NSIsEmptyRect(rect) ? piece->rect : NSUnionRect(rect, piece->rect);
     return rect;
+}
+
+- (BOOL)hasSelectableTextAtPoint:(CGPoint)point {
+    if (_selectableLength == 0) return NO;
+    for (SNLaidLine *laid in _lines) {
+        if (!laid->selectable || laid->width <= 0) continue;
+        CGRect rect = CGRectMake(laid->origin.x - 2, laid->top, laid->width + 4, laid->height);
+        if (CGRectContainsPoint(rect, point)) return YES;
+    }
+    return NO;
+}
+
+- (NSUInteger)characterIndexAtPoint:(CGPoint)point {
+    if (_selectableLength == 0) return NSNotFound;
+    SNLaidLine *first = nil, *last = nil, *best = nil;
+    CGFloat bestYDist = CGFLOAT_MAX, bestXDist = CGFLOAT_MAX;
+
+    for (SNLaidLine *laid in _lines) {
+        if (!laid->selectable) continue;
+        if (!first || laid->top < first->top) first = laid;
+        if (!last || laid->top + laid->height > last->top + last->height) last = laid;
+
+        CGFloat yDist = 0;
+        if (point.y < laid->top) yDist = laid->top - point.y;
+        else if (point.y >= laid->top + laid->height) yDist = point.y - (laid->top + laid->height);
+
+        CGFloat xDist = 0;
+        if (point.x < laid->origin.x) xDist = laid->origin.x - point.x;
+        else if (point.x > laid->origin.x + laid->width) xDist = point.x - (laid->origin.x + laid->width);
+
+        if (yDist < bestYDist - 0.5 || (fabs(yDist - bestYDist) <= 0.5 && xDist < bestXDist)) {
+            bestYDist = yDist;
+            bestXDist = xDist;
+            best = laid;
+        }
+    }
+    if (!best) return NSNotFound;
+    if (first && point.y < first->top) return 0;
+    if (last && point.y >= last->top + last->height) return _selectableLength;
+
+    NSUInteger usable = LineUsableLength(best);
+    if (usable == 0 || point.x <= best->origin.x) return best->docOffset;
+    if (point.x >= best->origin.x + best->width) return best->docOffset + usable;
+
+    CFIndex raw = CTLineGetStringIndexForPosition((__bridge CTLineRef)best->line, CGPointMake(point.x - best->origin.x, 0));
+    if (raw == kCFNotFound) return best->docOffset + usable;
+    NSUInteger minIdx = best->lineRange.location;
+    NSUInteger maxIdx = best->lineRange.location + usable;
+    NSUInteger clamped = (NSUInteger)MAX((CFIndex)minIdx, MIN((CFIndex)maxIdx, raw));
+    return best->docOffset + (clamped - minIdx);
+}
+
+- (NSInteger)lineIndexForDocOffset:(NSUInteger)index {
+    NSInteger lastSelectable = -1;
+    for (NSUInteger i = 0; i < _lines.count; i++) {
+        SNLaidLine *laid = _lines[i];
+        if (!laid->selectable) continue;
+        lastSelectable = (NSInteger)i;
+        NSUInteger end = laid->docOffset + laid->docLength;
+        if (index >= laid->docOffset && index < end) return (NSInteger)i;
+        if (index == end && index <= end + laid->trailingBreaks) return (NSInteger)i;
+    }
+    return lastSelectable;
+}
+
+- (NSRange)paragraphRangeAtIndex:(NSUInteger)index {
+    if (_selectableLength == 0) return NSMakeRange(NSNotFound, 0);
+    NSUInteger clamped = MIN(index, _selectableLength);
+    NSInteger li = [self lineIndexForDocOffset:clamped];
+    if (li < 0) return NSMakeRange(0, _selectableLength);
+
+    SNLaidLine *anchor = _lines[(NSUInteger)li];
+    NSInteger firstIdx = li;
+    while (firstIdx > 0) {
+        SNLaidLine *cur = _lines[(NSUInteger)firstIdx];
+        if (cur->startsParagraph) break;
+        NSInteger p = firstIdx - 1;
+        while (p >= 0 && !_lines[(NSUInteger)p]->selectable) p--;
+        if (p < 0) break;
+        SNLaidLine *prev = _lines[(NSUInteger)p];
+        if (prev->attributed != anchor->attributed || prev->trailingBreaks > 0) break;
+        firstIdx = p;
+    }
+
+    NSInteger lastIdx = li;
+    while (lastIdx + 1 < (NSInteger)_lines.count) {
+        SNLaidLine *cur = _lines[(NSUInteger)lastIdx];
+        if (cur->trailingBreaks > 0) break;
+        NSInteger n = lastIdx + 1;
+        while (n < (NSInteger)_lines.count && !_lines[(NSUInteger)n]->selectable) n++;
+        if (n >= (NSInteger)_lines.count) break;
+        SNLaidLine *next = _lines[(NSUInteger)n];
+        if (next->attributed != anchor->attributed || next->startsParagraph) break;
+        lastIdx = n;
+    }
+
+    SNLaidLine *first = _lines[(NSUInteger)firstIdx];
+    SNLaidLine *last = _lines[(NSUInteger)lastIdx];
+    NSUInteger start = first->docOffset;
+    NSUInteger end = last->docOffset + LineUsableLength(last);
+    return NSMakeRange(start, end >= start ? end - start : 0);
+}
+
+- (NSRange)wordRangeAtIndex:(NSUInteger)index {
+    if (_selectableLength == 0) return NSMakeRange(NSNotFound, 0);
+    NSUInteger clamped = MIN(index, _selectableLength);
+    NSInteger li = [self lineIndexForDocOffset:clamped];
+    if (li < 0) return NSMakeRange(0, _selectableLength);
+
+    SNLaidLine *laid = _lines[(NSUInteger)li];
+    NSUInteger usable = LineUsableLength(laid);
+    if (usable == 0) return NSMakeRange(laid->docOffset, 0);
+
+    NSRange paraDocRange = [self paragraphRangeAtIndex:clamped];
+    if (paraDocRange.location == NSNotFound || paraDocRange.length == 0) {
+        return NSMakeRange(laid->docOffset, usable);
+    }
+
+    // All soft-wrapped lines inside one paragraph share `laid->attributed` with contiguous UTF-16 ranges.
+    NSInteger firstParaLine = [self lineIndexForDocOffset:paraDocRange.location];
+    SNLaidLine *paraFirst = firstParaLine >= 0 ? _lines[(NSUInteger)firstParaLine] : laid;
+    NSString *str = paraFirst->attributed.string;
+    NSUInteger paraAttrStart = paraFirst->lineRange.location;
+    NSUInteger paraAttrLen = MIN(paraDocRange.length, str.length - paraAttrStart);
+    if (paraAttrLen == 0) return NSMakeRange(paraDocRange.location, 0);
+
+    NSUInteger rel = (clamped > paraDocRange.location) ? MIN(clamped - paraDocRange.location, paraAttrLen - 1) : 0;
+    NSUInteger targetAttrPos = paraAttrStart + rel;
+
+    // Custom emoji placeholder selects itself cleanly.
+    if ([str characterAtIndex:targetAttrPos] == 0xFFFC && [paraFirst->attributed attribute:kAltKey atIndex:targetAttrPos effectiveRange:NULL]) {
+        return NSMakeRange(paraDocRange.location + rel, 1);
+    }
+
+    __block NSRange found = NSMakeRange(NSNotFound, 0);
+    NSRange scanRange = NSMakeRange(paraAttrStart, paraAttrLen);
+    [str enumerateSubstringsInRange:scanRange options:NSStringEnumerationByWords | NSStringEnumerationSubstringNotRequired
+                         usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL *stop) {
+        if (targetAttrPos >= substringRange.location && targetAttrPos < NSMaxRange(substringRange)) {
+            found = substringRange;
+            *stop = YES;
+        }
+    }];
+    if (found.location != NSNotFound) {
+        return NSMakeRange(paraDocRange.location + (found.location - paraAttrStart), found.length);
+    }
+
+    // Fallback for whitespace or punctuation runs.
+    NSCharacterSet *ws = NSCharacterSet.whitespaceCharacterSet;
+    NSCharacterSet *alnum = NSCharacterSet.alphanumericCharacterSet;
+    unichar ch = [str characterAtIndex:targetAttrPos];
+    BOOL isWS = [ws characterIsMember:ch];
+    NSUInteger s = targetAttrPos, e = targetAttrPos + 1;
+    while (s > paraAttrStart) {
+        unichar c = [str characterAtIndex:s - 1];
+        if (c == 0xFFFC || [alnum characterIsMember:c] || [ws characterIsMember:c] != isWS) break;
+        s--;
+    }
+    while (e < paraAttrStart + paraAttrLen) {
+        unichar c = [str characterAtIndex:e];
+        if (c == 0xFFFC || [alnum characterIsMember:c] || [ws characterIsMember:c] != isWS) break;
+        e++;
+    }
+    return NSMakeRange(paraDocRange.location + (s - paraAttrStart), e - s);
+}
+
+- (NSString *)textInRange:(NSRange)range {
+    if (_selectableLength == 0 || range.location == NSNotFound || range.length == 0) return @"";
+    NSUInteger selStart = MIN(range.location, _selectableLength);
+    NSUInteger selEnd = MIN(NSMaxRange(range), _selectableLength);
+    if (selEnd <= selStart) return @"";
+
+    NSMutableString *out = [NSMutableString new];
+    for (SNLaidLine *laid in _lines) {
+        if (!laid->selectable) continue;
+        NSUInteger lineStart = laid->docOffset;
+        NSUInteger lineEnd = laid->docOffset + laid->docLength;
+        if (selEnd <= lineStart) break;
+        if (selStart < lineEnd) {
+            NSUInteger localStart = MAX(selStart, lineStart) - lineStart;
+            NSUInteger localEnd = MIN(selEnd, lineEnd) - lineStart;
+            NSRange attrRange = NSMakeRange(laid->lineRange.location + localStart, localEnd - localStart);
+            NSString *str = laid->attributed.string;
+            [laid->attributed enumerateAttribute:kAltKey inRange:attrRange options:0 usingBlock:^(NSString *alt, NSRange sub, BOOL *stop) {
+                if (alt) [out appendString:[@"" stringByPaddingToLength:alt.length * sub.length withString:alt startingAtIndex:0]];
+                else [out appendString:[[str substringWithRange:sub] stringByReplacingOccurrencesOfString:@"￼" withString:@""]];
+            }];
+        }
+        if (laid->trailingBreaks > 0 && selEnd > lineEnd && selStart < lineEnd + laid->trailingBreaks) {
+            NSUInteger brStart = MAX(selStart, lineEnd);
+            NSUInteger brEnd = MIN(selEnd, lineEnd + laid->trailingBreaks);
+            for (NSUInteger k = brStart; k < brEnd; k++) [out appendString:@"\n"];
+        }
+    }
+    return out;
 }
 
 @end

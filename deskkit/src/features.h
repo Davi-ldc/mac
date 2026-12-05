@@ -13,11 +13,11 @@ void DKStartLauncher(void);
 /// cmd+shift+c opens Claude Code in the Clad folder; pressing r before releasing adds
 /// --resume.
 void DKStartClaudeShortcut(void);
-/// What the shortcut does, in a new tab of Ghostty's front window or in a new window when
-/// there is none. The arguments are appended to the claude command. NO when Ghostty refuses.
+/// What the shortcut does, in a new tab of Rex's current session or in a new session when
+/// there is none. The arguments are appended to the claude command. NO when Rex refuses.
 BOOL DKOpenClaude(NSString *arguments);
-/// In Ghostty, cmd+q only quits when held, cmd+v pastes a copied image, and cmd+e closes
-/// the focused terminal permanently without keeping it on the undo stack.
+/// In Ghostty and Rex, cmd+q only quits when held and cmd+v pastes a copied image as ctrl+v;
+/// in Ghostty, cmd+e also closes the focused terminal permanently without the undo stack.
 void DKStartGhostty(void);
 /// Closing the last window of a Dock app quits it.
 void DKStartLastWindowRule(void);
@@ -43,11 +43,11 @@ void DKInspectLauncher(NSString *show);
 /// [count]`).
 int DKPrintRanking(NSString *query, NSUInteger count);
 
-/// True when the pasteboard holds an image and no text, which is when Ghostty gets cmd+v as
-/// ctrl+v: Claude Code reads clipboard images on ctrl+v.
+/// True when the pasteboard holds an image and no text, which is when Ghostty and Rex get
+/// cmd+v as ctrl+v: Claude Code reads clipboard images on ctrl+v.
 BOOL DKPasteboardHoldsOnlyImage(NSPasteboard *pasteboard);
 /// The modifier that makes V paste what the pasteboard holds into the app with this bundle
-/// identifier: control for an image without text into Ghostty, command everywhere else.
+/// identifier: control for an image without text into Ghostty or Rex, command everywhere else.
 CGEventFlags DKPasteModifier(NSString *_Nullable bundleIdentifier, NSPasteboard *pasteboard);
 
 /// Terminates user-owned processes in the subtree rooted at `rootPID` (deepest descendants

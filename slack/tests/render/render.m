@@ -295,3 +295,54 @@ SN_TEST(RenderDrawsEmojiInABox) {
     SNExpect(painted > 200 && maxX - minX <= 33 && fabs((minX + maxX) / 2.0 - 31.5) < 3 && fabs((minY + maxY) / 2.0 - 31.5) < 3,
              "the glyph fills its 32 pt box, centred");
 }
+
+SN_TEST(RenderSelectsTextAcrossWrappedLinesAndBlocks) {
+    SNFixtureSource *source = Source();
+    SNRenderer *renderer = [[SNRenderer alloc] initWithSource:source];
+    SNMessage *msg = [SNMessage messageWithJSON:@{
+        @"ts" : @"1795000000.000010",
+        @"user" : @"U01ALEX",
+        @"text" : @"Hello <@U02SAM> from wrapped paragraph one with extra words.\n\nSecond paragraph!\n```let x = 42```",
+    } conversationID:@"C03DESIGN"];
+    SNRenderDocument *doc = [renderer documentForMessage:msg];
+    SNRenderLayout *layout = [doc layoutForWidth:240];
+    SNExpect(layout.selectableLength > 40, "multi-block layout exposes selectable text");
+
+    NSString *full = [layout textInRange:NSMakeRange(0, layout.selectableLength)];
+    SNExpect([full containsString:@"Hello "] && [full containsString:@"wrapped paragraph one"] &&
+                 [full containsString:@"Second paragraph!"] && [full containsString:@"let x = 42"],
+             "full extracted text includes paragraphs, mention text, and code block");
+    SNExpect(![full containsString:@"￼"], "U+FFFC chip placeholders are stripped from copied text");
+
+    NSUInteger idx0 = [layout characterIndexAtPoint:CGPointMake(2, 10)];
+    NSUInteger idxMid = [layout characterIndexAtPoint:CGPointMake(80, 10)];
+    SNExpect(idx0 == 0 && idxMid > idx0 && [layout hasSelectableTextAtPoint:CGPointMake(10, 10)],
+             "hit-testing maps points to exact UTF-16 offsets and detects selectable text");
+
+    NSRange word = [layout wordRangeAtIndex:1];
+    SNExpect([[layout textInRange:word] isEqualToString:@"Hello"], "double-click word range selects 'Hello'");
+
+    NSRange para = [layout paragraphRangeAtIndex:1];
+    NSString *paraText = [layout textInRange:para];
+    SNExpect([paraText hasPrefix:@"Hello "] && [paraText containsString:@"extra words."] && ![paraText containsString:@"Second paragraph!"],
+             "triple-click paragraph range spans soft-wrapped lines and stops at the paragraph break");
+
+    // Verify drawAtPoint:hovered:selection:images: paints the translucent blue highlight behind glyphs.
+    NSInteger w = 260, h = (NSInteger)ceil(layout.size.height) + 10;
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8 samplesPerPixel:4
+                                                                         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    NSGraphicsContext.currentContext = ctx;
+    CGContextTranslateCTM(ctx.CGContext, 0, h);
+    CGContextScaleCTM(ctx.CGContext, 1, -1);
+    [layout drawAtPoint:CGPointZero hovered:nil selection:word images:nil];
+    [NSGraphicsContext restoreGraphicsState];
+    NSInteger bluePixels = 0;
+    for (NSInteger y = 0; y < 22 && y < h; y++)
+        for (NSInteger x = 0; x < 60 && x < w; x++) {
+            NSColor *c = [bitmap colorAtX:x y:y];
+            if (c.alphaComponent > 0.3 && c.blueComponent > c.redComponent + 0.15) bluePixels++;
+        }
+    SNExpect(bluePixels > 40, "selection highlight draws blue pixels under the selected word");
+}

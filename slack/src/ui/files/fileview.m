@@ -64,6 +64,7 @@ static NSArray *Wrapped(NSAttributedString *text, CGFloat width) {
 @interface SNCodeLayout : NSObject
 @property (nonatomic, readonly) NSArray<NSArray *> *rows;
 @property (nonatomic, readonly) NSArray<NSNumber *> *tops;
+@property (nonatomic, readonly, nullable) NSArray<NSString *> *sourceLines;
 /// CSV: each column's width, and the rows' cells as truncated lines.
 @property (nonatomic, readonly, nullable) NSArray<NSNumber *> *columns;
 @property (nonatomic, readonly) CGFloat height;
@@ -95,6 +96,7 @@ static NSArray *Wrapped(NSAttributedString *text, CGFloat width) {
         layout->_height = y;
     } else {
         NSUInteger count = preview.lines.count;
+        NSMutableArray<NSString *> *sourceLines = [NSMutableArray arrayWithCapacity:count];
         // One line sits in an 18 pt margin, two in 8, more in 4 (CodeMirror-code's first and
         // last rows).
         CGFloat pad = count == 1 ? 18 : count == 2 ? 8 : 4, y = pad;
@@ -102,8 +104,10 @@ static NSArray *Wrapped(NSAttributedString *text, CGFloat width) {
             [tops addObject:@(y)];
             NSArray *lines = Wrapped(preview.lines[i], width);
             [rows addObject:lines];
+            [sourceLines addObject:preview.lines[i].string ?: @""];
             y += MAX(1, lines.count) * kCodeLine;
         }
+        layout->_sourceLines = sourceLines;
         layout->_height = y + pad;
     }
     layout->_rows = rows;
@@ -287,6 +291,11 @@ static void DrawCoverTop(CGImageRef image, NSRect rect) {
 
 #pragma mark - File view
 
+static const SNColorToken kSnippetSelectionFill = 0x1d70b880;
+
+@interface SNFileView () <NSUserInterfaceValidations>
+@end
+
 @implementation SNFileView {
     NSString *_context;
     NSString *_name;
@@ -297,6 +306,8 @@ static void DrawCoverTop(CGImageRef image, NSRect rect) {
     CGFloat _codeWidth;
     BOOL _codeExpanded, _loading;
     NSPoint _pressedAt;
+    NSUInteger _selAnchorRow, _selAnchorChar, _selHeadRow, _selHeadChar;
+    BOOL _hasCodeSel, _draggingCodeSel, _didDragCodeSel;
 }
 
 - (instancetype)initWithFile:(SNFile *)file style:(SNFileStyle)style context:(NSString *)context {
@@ -341,6 +352,13 @@ static void DrawCoverTop(CGImageRef image, NSRect rect) {
 - (NSCursor *)cursorAtPoint:(NSPoint)point {
     if (self.toggleFiles && NSPointInRect(point, self.caretRect)) return NSCursor.pointingHandCursor;
     if (_style == SNFileStyleCollapsed) return NSCursor.pointingHandCursor;
+    if (_style == SNFileStyleSnippet && !IsTable(_file)) {
+        if (_draggingCodeSel && _didDragCodeSel) return NSCursor.IBeamCursor;
+        if (!(Expandable(_file) && !self.isExpanded) && point.y >= kMetaHeight + 1 && point.x >= 1 + kGutter) {
+            BOOL onTruncated = self.isExpanded && SnippetShown(_file, _context, NULL).truncated && point.y > self.bounds.size.height - kTruncatedHeight;
+            return onTruncated ? NSCursor.pointingHandCursor : NSCursor.IBeamCursor;
+        }
+    }
     return [super cursorAtPoint:point];
 }
 - (BOOL)isExpanded { return ExpandedSnippets()[ExpansionKey(_file, _context)] != nil; }
@@ -421,11 +439,261 @@ static void DrawCoverTop(CGImageRef image, NSRect rect) {
     _actions.frame = NSMakeRect(bounds.width - inset - size.width, self.topOfFile + inset, size.width, size.height);
 }
 
+- (BOOL)acceptsFirstResponder { return _style == SNFileStyleSnippet && !IsTable(_file); }
+
+- (BOOL)ensureSnippetCodeLayout {
+    if (_style != SNFileStyleSnippet || IsTable(_file)) return NO;
+    BOOL expanded = NO;
+    SNSnippetPreview *preview = SnippetShown(_file, _context, &expanded);
+    if (!preview || preview.rows) return NO;
+    BOOL collapsed = !expanded && Expandable(_file);
+    CGFloat textWidth = self.bounds.size.width - kCodeLeft - kCodeRight;
+    if (textWidth <= 0) return NO;
+    if (!_code || _codeWidth != textWidth || _codeExpanded != expanded) {
+        _code = [SNCodeLayout layoutWithPreview:preview width:textWidth limit:collapsed ? kCollapsedHeight : CGFLOAT_MAX];
+        _codeWidth = textWidth;
+        _codeExpanded = expanded;
+    }
+    return _code != nil && _code.rows.count > 0;
+}
+
+- (BOOL)codeLocationAtPoint:(NSPoint)point outRow:(NSUInteger *)outRow outChar:(NSUInteger *)outChar {
+    if (![self ensureSnippetCodeLayout]) return NO;
+    CGFloat boxTop = kMetaHeight + 1;
+    CGFloat relY = point.y - boxTop;
+    NSUInteger rowCount = _code.rows.count;
+    NSUInteger rowIdx = rowCount - 1;
+    if (relY < _code.tops.firstObject.doubleValue) {
+        if (outRow) *outRow = 0;
+        if (outChar) *outChar = 0;
+        return YES;
+    }
+    for (NSUInteger i = 0; i < rowCount; i++) {
+        CGFloat top = _code.tops[i].doubleValue;
+        NSArray *lines = _code.rows[i];
+        CGFloat h = MAX(1, lines.count) * kCodeLine;
+        if (relY < top + h || i + 1 == rowCount) {
+            rowIdx = i;
+            break;
+        }
+    }
+    NSArray *lines = _code.rows[rowIdx];
+    NSString *src = rowIdx < _code.sourceLines.count ? _code.sourceLines[rowIdx] : @"";
+    if (!lines.count || !src.length) {
+        if (outRow) *outRow = rowIdx;
+        if (outChar) *outChar = 0;
+        return YES;
+    }
+    CGFloat rowTop = _code.tops[rowIdx].doubleValue;
+    NSInteger subIdx = (NSInteger)floor((relY - rowTop) / kCodeLine);
+    subIdx = MAX(0, MIN((NSInteger)lines.count - 1, subIdx));
+    CTLineRef line = (__bridge CTLineRef)lines[(NSUInteger)subIdx];
+    CFRange sr = CTLineGetStringRange(line);
+    CGFloat relX = point.x - kCodeLeft;
+    NSUInteger chIdx = (NSUInteger)sr.location;
+    if (relX <= 0) {
+        chIdx = (NSUInteger)sr.location;
+    } else {
+        CGFloat lineW = (CGFloat)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+        if (relX >= lineW) {
+            chIdx = (NSUInteger)(sr.location + sr.length);
+        } else {
+            CFIndex raw = CTLineGetStringIndexForPosition(line, CGPointMake(relX, 0));
+            chIdx = (raw == kCFNotFound) ? (NSUInteger)(sr.location + sr.length)
+                                         : (NSUInteger)MAX(sr.location, MIN(sr.location + sr.length, raw));
+        }
+    }
+    if (outRow) *outRow = rowIdx;
+    if (outChar) *outChar = MIN(chIdx, src.length);
+    return YES;
+}
+
+- (BOOL)orderedCodeSelectionStartRow:(NSUInteger *)sRow startChar:(NSUInteger *)sChar endRow:(NSUInteger *)eRow endChar:(NSUInteger *)eChar {
+    if (!_hasCodeSel || !_code || !_code.sourceLines.count) return NO;
+    NSUInteger sr = _selAnchorRow, sc = _selAnchorChar, er = _selHeadRow, ec = _selHeadChar;
+    if (sr > er || (sr == er && sc > ec)) {
+        NSUInteger tr = sr, tc = sc;
+        sr = er, sc = ec;
+        er = tr, ec = tc;
+    }
+    if (sr == er && sc == ec) return NO;
+    if (sRow) *sRow = sr;
+    if (sChar) *sChar = sc;
+    if (eRow) *eRow = er;
+    if (eChar) *eChar = ec;
+    return YES;
+}
+
+- (NSString *)selectedCodeText {
+    NSUInteger sr, sc, er, ec;
+    if (![self orderedCodeSelectionStartRow:&sr startChar:&sc endRow:&er endChar:&ec]) return @"";
+    NSMutableString *out = [NSMutableString new];
+    for (NSUInteger i = sr; i <= er && i < _code.sourceLines.count; i++) {
+        NSString *line = _code.sourceLines[i];
+        NSUInteger a = (i == sr) ? MIN(sc, line.length) : 0;
+        NSUInteger b = (i == er) ? MIN(ec, line.length) : line.length;
+        if (i > sr) [out appendString:@"\n"];
+        if (b > a) [out appendString:[line substringWithRange:NSMakeRange(a, b - a)]];
+    }
+    return out;
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    if (item.action == @selector(copy:)) return [self orderedCodeSelectionStartRow:NULL startChar:NULL endRow:NULL endChar:NULL];
+    if (item.action == @selector(selectAll:)) return [self ensureSnippetCodeLayout];
+    return NO;
+}
+
+- (IBAction)copy:(id)sender {
+    NSString *text = [self selectedCodeText];
+    if (!text.length) return;
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setString:text forType:NSPasteboardTypeString];
+}
+
+- (IBAction)selectAll:(id)sender {
+    if (![self ensureSnippetCodeLayout]) return;
+    _selAnchorRow = 0;
+    _selAnchorChar = 0;
+    _selHeadRow = _code.sourceLines.count - 1;
+    _selHeadChar = _code.sourceLines.lastObject.length;
+    _hasCodeSel = YES;
+    self.needsDisplay = YES;
+    if (self.window) [self.window makeFirstResponder:self];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (self.window.firstResponder == self) {
+        NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+        if (mods == NSEventModifierFlagCommand) {
+            NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+            if ([chars isEqualToString:@"c"] && [self orderedCodeSelectionStartRow:NULL startChar:NULL endRow:NULL endChar:NULL]) {
+                [self copy:self];
+                return YES;
+            }
+            if ([chars isEqualToString:@"a"] && [self ensureSnippetCodeLayout]) {
+                [self selectAll:self];
+                return YES;
+            }
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (event.keyCode == 53 && _hasCodeSel) {
+        _hasCodeSel = NO;
+        self.needsDisplay = YES;
+        return;
+    }
+    [super keyDown:event];
+}
+
 /// Slack's main action: a card downloads what Slack would download and opens the rest (its
 /// viewer's files, other services' files) in the browser; an expandable snippet expands.
 - (void)mouseDown:(NSEvent *)event {
     _pressedAt = [self convertPoint:event.locationInWindow fromView:nil];
+    _draggingCodeSel = NO;
+    _didDragCodeSel = NO;
+    if (_style == SNFileStyleSnippet && !IsTable(_file) && _pressedAt.y >= kMetaHeight + 1 && _pressedAt.x >= 1 + kGutter) {
+        BOOL onTruncated = self.isExpanded && SnippetShown(_file, _context, NULL).truncated && _pressedAt.y > self.bounds.size.height - kTruncatedHeight;
+        if (!onTruncated) {
+            NSUInteger r = 0, c = 0;
+            if ([self codeLocationAtPoint:_pressedAt outRow:&r outChar:&c]) {
+                _draggingCodeSel = YES;
+                if ((event.modifierFlags & NSEventModifierFlagShift) && _hasCodeSel) {
+                    _selHeadRow = r;
+                    _selHeadChar = c;
+                    _didDragCodeSel = YES;
+                    self.needsDisplay = YES;
+                    if (self.window) [self.window makeFirstResponder:self];
+                    return;
+                }
+                if (event.clickCount == 2 && r < _code.sourceLines.count) {
+                    NSString *line = _code.sourceLines[r];
+                    __block NSRange found = NSMakeRange(c, 0);
+                    if (line.length) {
+                        NSUInteger pos = MIN(c, line.length - 1);
+                        [line enumerateSubstringsInRange:NSMakeRange(0, line.length)
+                                                 options:NSStringEnumerationByWords | NSStringEnumerationSubstringNotRequired
+                                              usingBlock:^(NSString * _Nullable s, NSRange sr, NSRange er, BOOL *stop) {
+                            if (pos >= sr.location && pos < NSMaxRange(sr)) { found = sr; *stop = YES; }
+                        }];
+                    }
+                    if (found.length > 0) {
+                        _selAnchorRow = _selHeadRow = r;
+                        _selAnchorChar = found.location;
+                        _selHeadChar = NSMaxRange(found);
+                        _hasCodeSel = _didDragCodeSel = YES;
+                        self.needsDisplay = YES;
+                        if (self.window) [self.window makeFirstResponder:self];
+                        return;
+                    }
+                } else if (event.clickCount >= 3 && r < _code.sourceLines.count) {
+                    _selAnchorRow = _selHeadRow = r;
+                    _selAnchorChar = 0;
+                    _selHeadChar = _code.sourceLines[r].length;
+                    _hasCodeSel = _didDragCodeSel = YES;
+                    self.needsDisplay = YES;
+                    if (self.window) [self.window makeFirstResponder:self];
+                    return;
+                }
+                _selAnchorRow = _selHeadRow = r;
+                _selAnchorChar = _selHeadChar = c;
+                _hasCodeSel = NO;
+                self.needsDisplay = YES;
+            }
+        }
+    }
     [super mouseDown:event];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (_draggingCodeSel) {
+        NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+        if (!_didDragCodeSel && hypot(pt.x - _pressedAt.x, pt.y - _pressedAt.y) >= 3.0) {
+            _didDragCodeSel = YES;
+            self.pressed = NO;
+            if (self.window) [self.window makeFirstResponder:self];
+        }
+        if (_didDragCodeSel) {
+            NSUInteger r = 0, c = 0;
+            if ([self codeLocationAtPoint:pt outRow:&r outChar:&c]) {
+                _selHeadRow = r;
+                _selHeadChar = c;
+                _hasCodeSel = (_selAnchorRow != _selHeadRow || _selAnchorChar != _selHeadChar);
+                self.needsDisplay = YES;
+            }
+            return;
+        }
+    }
+    [super mouseDragged:event];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (_draggingCodeSel && _didDragCodeSel) {
+        _draggingCodeSel = NO;
+        _didDragCodeSel = NO;
+        self.pressed = NO;
+        return;
+    }
+    _draggingCodeSel = NO;
+    _didDragCodeSel = NO;
+    [super mouseUp:event];
+}
+
+- (void)rightMouseDown:(NSEvent *)event {
+    if (_style == SNFileStyleSnippet && [self orderedCodeSelectionStartRow:NULL startChar:NULL endRow:NULL endChar:NULL]) {
+        NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+        __weak SNFileView *weakSelf = self;
+        SNMenuItem *copyItem = [SNMenuItem itemWithTitle:SNLocalized(@"channel.header.copy") action:^{ [weakSelf copy:nil]; }];
+        copyItem.icon = @"copy";
+        copyItem.iconSize = 18;
+        copyItem.shortcut = @"⌘C";
+        [[[SNMenu alloc] initWithItems:@[ copyItem ] width:0] showForRect:NSMakeRect(pt.x, pt.y, 1, 1) inView:self placement:SNPlacementBelow];
+        return;
+    }
+    [super rightMouseDown:event];
 }
 
 - (void)mainAction {
@@ -709,11 +977,35 @@ static void DrawCoverTop(CGImageRef image, NSRect rect) {
     NSFont *mono = SNMonoFont(13, SNFontWeightRegular);
     CGFloat baseline = SNBaselineOffset(mono, kCodeLine);
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    NSUInteger sr = 0, sc = 0, er = 0, ec = 0;
+    BOOL drawSel = [self orderedCodeSelectionStartRow:&sr startChar:&sc endRow:&er endChar:&ec];
     for (NSUInteger i = 0; i < _code.rows.count; i++) {
         CGFloat top = NSMinY(box) + _code.tops[i].doubleValue;
         if (top > NSMaxY(box)) break;
         SNDrawText(@(i + 1).stringValue, mono, 0xe8e8e880, kCodeLine, NSTextAlignmentRight, 1, NSMakeRect(NSMinX(box), top, kGutter - 1 - 4, kCodeLine));
         NSArray *lines = _code.rows[i];
+        if (drawSel && i >= sr && i <= er) {
+            NSUInteger lineLen = i < _code.sourceLines.count ? _code.sourceLines[i].length : 0;
+            NSUInteger rowSelStart = (i == sr) ? MIN(sc, lineLen) : 0;
+            NSUInteger rowSelEnd = (i == er) ? MIN(ec, lineLen) : lineLen;
+            CGContextSetFillColorWithColor(context, SNCGColor(kSnippetSelectionFill));
+            if (lines.count == 0 && i < er) {
+                CGContextFillRect(context, CGRectMake(NSMinX(box) - 1 + kCodeLeft, top, 6, kCodeLine));
+            }
+            for (NSUInteger j = 0; j < lines.count; j++) {
+                CTLineRef ctLine = (__bridge CTLineRef)lines[j];
+                CFRange r = CTLineGetStringRange(ctLine);
+                NSUInteger segStart = (NSUInteger)r.location, segEnd = (NSUInteger)(r.location + r.length);
+                if (rowSelEnd <= segStart || rowSelStart >= segEnd) continue;
+                NSUInteger a = MAX(rowSelStart, segStart), b = MIN(rowSelEnd, segEnd);
+                CGFloat x0 = NSMinX(box) - 1 + kCodeLeft + (CGFloat)CTLineGetOffsetForStringIndex(ctLine, (CFIndex)a, NULL);
+                CGFloat x1 = NSMinX(box) - 1 + kCodeLeft + (CGFloat)CTLineGetOffsetForStringIndex(ctLine, (CFIndex)b, NULL);
+                if (x1 < x0) { CGFloat t = x0; x0 = x1; x1 = t; }
+                CGFloat drawW = x1 - x0;
+                if (drawW < 4 && i < er) drawW = 4;
+                if (drawW > 0) CGContextFillRect(context, CGRectMake(floor(x0), top + j * kCodeLine, ceil(drawW), kCodeLine));
+            }
+        }
         CGContextSaveGState(context);
         CGContextSetShouldSmoothFonts(context, false);
         CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
