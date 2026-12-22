@@ -3,6 +3,7 @@
 #import "render/document.h"
 #import "render/icon.h"
 #import "theme/theme.h"
+#import "ui/composer/pasteboard.h"
 #import "ui/composer/textview.h"
 #import "ui/kit/label.h"
 
@@ -379,6 +380,18 @@ static NSString *OrderedMarker(NSInteger number, NSInteger indent) {
     [self setTypingStyle:0 block:block];
 }
 
+// importsGraphics is NO so NSTextView never embeds inline attachments, which also strips image and
+// file types from AppKit's default Paste validation; advertise them here so ⌘V and Edit -> Paste
+// stay enabled for screenshots, copied images and Finder files.
+- (NSArray<NSPasteboardType> *)readablePasteboardTypes {
+    return [[super readablePasteboardTypes] arrayByAddingObjectsFromArray:SNComposerFileTypes()];
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+    if (item.action == @selector(paste:) && self.isEditable && SNComposerPasteboardHasFilesOrImage(NSPasteboard.generalPasteboard)) return YES;
+    return [super validateUserInterfaceItem:item];
+}
+
 // Pasted text takes the composer's own formatting, not the styling of wherever it came from.
 - (void)paste:(id)sender {
     if ([self.composerDelegate respondsToSelector:@selector(composerTextView:pasteFilesFrom:)] &&
@@ -563,6 +576,7 @@ static NSString *OrderedMarker(NSInteger number, NSInteger indent) {
     if (!shift && !option && [key isEqualToString:@"b"]) [self toggleStyle:SNInlineBold];
     else if (!shift && !option && [key isEqualToString:@"i"]) [self toggleStyle:SNInlineItalic];
     else if (!shift && !option && [key isEqualToString:@"u"]) [self toggleStyle:SNInlineUnderline];
+    else if (!shift && !option && [key isEqualToString:@"v"]) [self paste:self];
     else if (shift && !option && [key isEqualToString:@"x"]) [self toggleStyle:SNInlineStrike];
     else if (shift && !option && [key isEqualToString:@"c"]) [self toggleStyle:SNInlineCode];
     else if (shift && option && event.keyCode == 8) [self toggleBlock:SNRichBlockCode];

@@ -48,6 +48,7 @@ static NSFont *Body(void) { return SNFont(SNFontSizeBase, SNFontWeightRegular); 
 /// The square photo: image_512 at its size, radius 8, #35373b until it loads.
 @interface SNProfilePhoto : NSView
 @property (nonatomic, nullable) NSURL *url;
+@property (nonatomic, nullable) NSPasteboard *pasteboard;
 @end
 
 @implementation SNProfilePhoto
@@ -61,11 +62,38 @@ static NSFont *Body(void) { return SNFont(SNFontSizeBase, SNFontWeightRegular); 
     self.needsDisplay = YES;
 }
 
+- (nullable CGImageRef)currentImage {
+    return _url ? [self.imageHolder imageWithURL:_url pixels:512] : NULL;
+}
+
+- (void)showContextMenuForEvent:(NSEvent *)event {
+    if (![self currentImage]) return;
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    __weak SNProfilePhoto *weakSelf = self;
+    SNMenuItem *copy = [SNMenuItem itemWithTitle:SNLocalized(@"profile.photo.copy") action:^{
+        SNProfilePhoto *photo = weakSelf;
+        if (photo) SNCopyImageToPasteboard([photo currentImage], photo.pasteboard ?: NSPasteboard.generalPasteboard);
+    }];
+    copy.icon = @"copy";
+    copy.iconSize = 18;
+    [[[SNMenu alloc] initWithItems:@[ copy ] width:220] showForRect:NSMakeRect(point.x, point.y, 1, 1) inView:self placement:SNPlacementBelow];
+}
+
+- (void)rightMouseDown:(NSEvent *)event { [self showContextMenuForEvent:event]; }
+
+- (void)mouseDown:(NSEvent *)event {
+    if (event.modifierFlags & NSEventModifierFlagControl) {
+        [self showContextMenuForEvent:event];
+        return;
+    }
+    [super mouseDown:event];
+}
+
 - (void)drawRect:(NSRect)dirtyRect {
     NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:SNRadiusLarge yRadius:SNRadiusLarge];
     [SNColor(kRule) setFill];
     [shape fill];
-    CGImageRef image = _url ? [self.imageHolder imageWithURL:_url pixels:512] : NULL;
+    CGImageRef image = [self currentImage];
     if (!image) return;
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
     CGContextSaveGState(context);

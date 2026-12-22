@@ -1,0 +1,13 @@
+// Shared Release optimization & size settings (modeled after Brigitte + mac/slack).
+GCC_OPTIMIZATION_LEVEL = s
+LLVM_LTO = YES_THIN
+DEAD_CODE_STRIPPING = YES
+DEPLOYMENT_POSTPROCESSING = YES
+STRIP_INSTALLED_PRODUCT = YES
+STRIP_STYLE = all
+COPY_PHASE_STRIP = YES
+ENABLE_NS_ASSERTIONS = NO
+GCC_GENERATE_DEBUGGING_SYMBOLS = NO
+DEBUG_INFORMATION_FORMAT = dwarf
+ASSETCATALOG_COMPILER_OPTIMIZATION = space
+OTHER_LDFLAGS = $(inherited) -Wl,-dead_strip -Wl,-dead_strip_dylibs -Wl,-unexported_symbol,*

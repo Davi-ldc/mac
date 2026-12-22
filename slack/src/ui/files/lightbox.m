@@ -586,11 +586,7 @@ static SNButton *MakeNavButton(NSString *icon, NSString *tooltipKey, void (^acti
 - (BOOL)copyCurrentImage {
     CGImageRef cg = [_canvas currentCGImage];
     if (!cg) return NO;
-    NSImage *image = [[NSImage alloc] initWithCGImage:cg size:NSMakeSize(CGImageGetWidth(cg), CGImageGetHeight(cg))];
-    if (!image) return NO;
-    NSPasteboard *pb = NSPasteboard.generalPasteboard;
-    [pb clearContents];
-    BOOL ok = [pb writeObjects:@[ image ]];
+    BOOL ok = SNCopyImageToPasteboard(cg, NSPasteboard.generalPasteboard);
     if (ok) {
         _copyButton.icon.iconName = @"check";
         _copyButton.tooltip = SNLocalized(@"files.preview.copied");

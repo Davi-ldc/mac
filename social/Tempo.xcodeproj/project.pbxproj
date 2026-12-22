@@ -1,0 +1,313 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* main.m */; };
+		A10000020000000000000001 /* TPAppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000001 /* TPAppDelegate.m */; };
+		A10000030000000000000001 /* TPSceneDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000050000000000000001 /* TPSceneDelegate.m */; };
+		A10000040000000000000001 /* TPRootViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000001 /* TPRootViewController.m */; };
+		A10000050000000000000001 /* TPNavigationPolicy.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000001 /* TPNavigationPolicy.m */; };
+		A10000060000000000000001 /* TPFilterScripts.m in Sources */ = {isa = PBXBuildFile; fileRef = B100000B0000000000000001 /* TPFilterScripts.m */; };
+		A10000070000000000000001 /* TPUsageStore.m in Sources */ = {isa = PBXBuildFile; fileRef = B100000D0000000000000001 /* TPUsageStore.m */; };
+		A10000080000000000000001 /* TPStatsViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = B100000F0000000000000001 /* TPStatsViewController.m */; };
+		A10000090000000000000001 /* TPPauseController.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000110000000000000001 /* TPPauseController.m */; };
+		A100000A0000000000000001 /* TPPauseOverlayViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000130000000000000001 /* TPPauseOverlayViewController.m */; };
+		A100000B0000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000150000000000000001 /* Assets.xcassets */; };
+		A100000C0000000000000001 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000180000000000000001 /* UIKit.framework */; };
+		A100000D0000000000000001 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000190000000000000001 /* WebKit.framework */; };
+		A100000E0000000000000001 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B100001A0000000000000001 /* QuartzCore.framework */; };
+		A100000F0000000000000001 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = B100001B0000000000000001 /* libsqlite3.tbd */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B10000000000000000000001 /* Tempo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tempo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000010000000000000001 /* main.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/app/main.m; sourceTree = "<group>"; };
+		B10000020000000000000001 /* TPAppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/app/TPAppDelegate.h; sourceTree = "<group>"; };
+		B10000030000000000000001 /* TPAppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/app/TPAppDelegate.m; sourceTree = "<group>"; };
+		B10000040000000000000001 /* TPSceneDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/app/TPSceneDelegate.h; sourceTree = "<group>"; };
+		B10000050000000000000001 /* TPSceneDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/app/TPSceneDelegate.m; sourceTree = "<group>"; };
+		B10000060000000000000001 /* TPRootViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/app/TPRootViewController.h; sourceTree = "<group>"; };
+		B10000070000000000000001 /* TPRootViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/app/TPRootViewController.m; sourceTree = "<group>"; };
+		B10000080000000000000001 /* TPNavigationPolicy.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/filter/TPNavigationPolicy.h; sourceTree = "<group>"; };
+		B10000090000000000000001 /* TPNavigationPolicy.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/filter/TPNavigationPolicy.m; sourceTree = "<group>"; };
+		B100000A0000000000000001 /* TPFilterScripts.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/filter/TPFilterScripts.h; sourceTree = "<group>"; };
+		B100000B0000000000000001 /* TPFilterScripts.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/filter/TPFilterScripts.m; sourceTree = "<group>"; };
+		B100000C0000000000000001 /* TPUsageStore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/tracker/TPUsageStore.h; sourceTree = "<group>"; };
+		B100000D0000000000000001 /* TPUsageStore.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/tracker/TPUsageStore.m; sourceTree = "<group>"; };
+		B100000E0000000000000001 /* TPStatsViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/tracker/TPStatsViewController.h; sourceTree = "<group>"; };
+		B100000F0000000000000001 /* TPStatsViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/tracker/TPStatsViewController.m; sourceTree = "<group>"; };
+		B10000100000000000000001 /* TPPauseController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/pause/TPPauseController.h; sourceTree = "<group>"; };
+		B10000110000000000000001 /* TPPauseController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/pause/TPPauseController.m; sourceTree = "<group>"; };
+		B10000120000000000000001 /* TPPauseOverlayViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = src/pause/TPPauseOverlayViewController.h; sourceTree = "<group>"; };
+		B10000130000000000000001 /* TPPauseOverlayViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = src/pause/TPPauseOverlayViewController.m; sourceTree = "<group>"; };
+		B10000140000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = resources/Info.plist; sourceTree = "<group>"; };
+		B10000150000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = resources/Assets.xcassets; sourceTree = "<group>"; };
+		B10000160000000000000001 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = config/Release.xcconfig; sourceTree = "<group>"; };
+		B10000180000000000000001 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		B10000190000000000000001 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		B100001A0000000000000001 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		B100001B0000000000000001 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		C10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000C0000000000000001 /* UIKit.framework in Frameworks */,
+				A100000D0000000000000001 /* WebKit.framework in Frameworks */,
+				A100000E0000000000000001 /* QuartzCore.framework in Frameworks */,
+				A100000F0000000000000001 /* libsqlite3.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		D10000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				D10000010000000000000001 /* Sources */,
+				D10000020000000000000001 /* Resources */,
+				D10000030000000000000001 /* Frameworks */,
+				D10000040000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D10000010000000000000001 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* main.m */,
+				B10000020000000000000001 /* TPAppDelegate.h */,
+				B10000030000000000000001 /* TPAppDelegate.m */,
+				B10000040000000000000001 /* TPSceneDelegate.h */,
+				B10000050000000000000001 /* TPSceneDelegate.m */,
+				B10000060000000000000001 /* TPRootViewController.h */,
+				B10000070000000000000001 /* TPRootViewController.m */,
+				B10000080000000000000001 /* TPNavigationPolicy.h */,
+				B10000090000000000000001 /* TPNavigationPolicy.m */,
+				B100000A0000000000000001 /* TPFilterScripts.h */,
+				B100000B0000000000000001 /* TPFilterScripts.m */,
+				B100000C0000000000000001 /* TPUsageStore.h */,
+				B100000D0000000000000001 /* TPUsageStore.m */,
+				B100000E0000000000000001 /* TPStatsViewController.h */,
+				B100000F0000000000000001 /* TPStatsViewController.m */,
+				B10000100000000000000001 /* TPPauseController.h */,
+				B10000110000000000000001 /* TPPauseController.m */,
+				B10000120000000000000001 /* TPPauseOverlayViewController.h */,
+				B10000130000000000000001 /* TPPauseOverlayViewController.m */,
+			);
+			name = Sources;
+			sourceTree = "<group>";
+		};
+		D10000020000000000000001 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				B10000140000000000000001 /* Info.plist */,
+				B10000150000000000000001 /* Assets.xcassets */,
+				B10000160000000000000001 /* Release.xcconfig */,
+			);
+			name = Resources;
+			sourceTree = "<group>";
+		};
+		D10000030000000000000001 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B10000180000000000000001 /* UIKit.framework */,
+				B10000190000000000000001 /* WebKit.framework */,
+				B100001A0000000000000001 /* QuartzCore.framework */,
+				B100001B0000000000000001 /* libsqlite3.tbd */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		D10000040000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000001 /* Tempo.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E10000010000000000000001 /* Tempo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000020000000000000001 /* Build configuration list for PBXNativeTarget "Tempo" */;
+			buildPhases = (
+				C10000020000000000000001 /* Sources */,
+				C10000010000000000000001 /* Frameworks */,
+				C10000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Tempo;
+			productName = Tempo;
+			productReference = B10000000000000000000001 /* Tempo.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					E10000010000000000000001 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+				};
+			};
+			buildConfigurationList = F10000010000000000000001 /* Build configuration list for PBXProject "Tempo" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "pt-BR";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"pt-BR",
+				Base,
+			);
+			mainGroup = D10000000000000000000001;
+			productRefGroup = D10000040000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E10000010000000000000001 /* Tempo */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C10000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000B0000000000000001 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C10000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* main.m in Sources */,
+				A10000020000000000000001 /* TPAppDelegate.m in Sources */,
+				A10000030000000000000001 /* TPSceneDelegate.m in Sources */,
+				A10000040000000000000001 /* TPRootViewController.m in Sources */,
+				A10000050000000000000001 /* TPNavigationPolicy.m in Sources */,
+				A10000060000000000000001 /* TPFilterScripts.m in Sources */,
+				A10000070000000000000001 /* TPUsageStore.m in Sources */,
+				A10000080000000000000001 /* TPStatsViewController.m in Sources */,
+				A10000090000000000000001 /* TPPauseController.m in Sources */,
+				A100000A0000000000000001 /* TPPauseOverlayViewController.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		F20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/src";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				WARNING_CFLAGS = "-Wall -Wextra -Wno-unused-parameter -Werror";
+			};
+			name = Debug;
+		};
+		F20000020000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B10000160000000000000001 /* Release.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/src";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = 1;
+				WARNING_CFLAGS = "-Wall -Wextra -Wno-unused-parameter -Werror";
+			};
+			name = Release;
+		};
+		F20000030000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = BW6ZL2357B;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = resources/Info.plist;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.davi.tempo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		F20000040000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B10000160000000000000001 /* Release.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = BW6ZL2357B;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = resources/Info.plist;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.davi.tempo;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		F10000010000000000000001 /* Build configuration list for PBXProject "Tempo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000010000000000000001 /* Debug */,
+				F20000020000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000020000000000000001 /* Build configuration list for PBXNativeTarget "Tempo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000030000000000000001 /* Debug */,
+				F20000040000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = E10000000000000000000001 /* Project object */;
+}

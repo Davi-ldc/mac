@@ -1,12 +1,17 @@
 // The profile flexpane on the public fixture: a click on a name opens it in the right column like
 // a thread (X, back and forward), its requests and sections from Slack's made-up answers, the
 // buttons, and a render of it.
+#import <ImageIO/ImageIO.h>
+
 #import "../net/stub.h"
 #import "app/launch.h"
+#import "render/images.h"
 #import "render/strings.h"
 #import "snapshot.h"
 #import "store/fixture.h"
 #import "test.h"
+#import "ui/kit/overlay.h"
+#import "ui/kit/popover.h"
 #import "ui/profile/profilecard.h"
 #import "ui/right/profile.h"
 #import "ui/right/thread.h"
@@ -97,6 +102,101 @@ SN_TEST(ProfilePanelShowsSlacksSections) {
     NSUInteger contact = [texts indexOfObject:@"Contact information"], recent = [texts indexOfObject:@"Recent DMs"], about = [texts indexOfObject:@"About me"];
     SNExpect(contact < recent && recent < about, "Recent DMs right after the contact information, the rest in Slack's order");
     SNExpect([texts containsObject:@"Message"] && [texts containsObject:@"Huddle"] && [texts containsObject:@"VIP"], "the buttons");
+}
+
+static NSData *TestPNGData(size_t side) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context = CGBitmapContextCreate(NULL, side, side, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextSetRGBFillColor(context, 0.2, 0.6, 0.9, 1);
+    CGContextFillRect(context, CGRectMake(0, 0, side, side));
+    CGImageRef image = CGBitmapContextCreateImage(context);
+    NSMutableData *data = [NSMutableData new];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, CFSTR("public.png"), 1, NULL);
+    CGImageDestinationAddImage(dest, image, NULL);
+    CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    CGImageRelease(image);
+    CGContextRelease(context);
+    CGColorSpaceRelease(space);
+    return data;
+}
+
+static NSView *FindViewNamed(NSView *view, NSString *className) {
+    if ([NSStringFromClass(view.class) isEqualToString:className]) return view;
+    for (NSView *child in view.subviews) {
+        NSView *found = FindViewNamed(child, className);
+        if (found) return found;
+    }
+    return nil;
+}
+
+SN_TEST(ProfilePhotoRightClickCopiesImage) {
+    SNSetLanguage(@"en");
+    SNFixtureSource *source = SNOpenFixture(SNPublicFixture());
+    SNShell *shell = Shell(source, [SNLocation locationWithTab:SNTabHome conversation:@"C01GENERAL" thread:nil]);
+    [SNProfileCard openProfileOfUser:@"U03PRIYA"];
+    SNProfilePanel *panel = PanelIn(shell);
+    [shell.window.contentView layoutSubtreeIfNeeded];
+
+    NSView *photo = FindViewNamed(panel, @"SNProfilePhoto");
+    SNExpect(photo != nil, "profile panel has its photo view");
+
+    NSPoint centerInWindow = [photo convertPoint:NSMakePoint(NSMidX(photo.bounds), NSMidY(photo.bounds)) toView:nil];
+    SNExpect([shell.window.contentView hitTest:centerInWindow] == photo, "photo receives clicks unobstructed");
+    NSEvent *rightClick = [NSEvent mouseEventWithType:NSEventTypeRightMouseDown location:centerInWindow modifierFlags:0 timestamp:0
+                                         windowNumber:shell.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    [photo rightMouseDown:rightClick];
+    SNExpect(SNPopover.current == nil, "no menu before the photo image has loaded");
+    SNExpect(SNWaitUntil(2, ^BOOL { return SNImageLoadsInFlight() == 0; }), "initial unbacked load finishes");
+
+    // Supply a deterministic PNG for the profile photo URL, retry the failed load, and wait for decode.
+    NSData *fixturePNG = TestPNGData(16);
+    SNSetImageFetcher(^(NSURL *url, void (^completion)(NSData *)) { completion(fixturePNG); });
+    SNRetryFailedImages();
+    SNRenderView(photo, photo.bounds.size);
+    SNExpect(SNWaitUntil(2, ^BOOL { return SNImageLoadsInFlight() == 0; }), "photo finishes loading");
+    SNRenderView(photo, photo.bounds.size);
+
+    NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+    [photo setValue:pb forKey:@"pasteboard"];
+
+    [photo rightMouseDown:rightClick];
+    SNMenu *menu = (SNMenu *)FindViewNamed(SNPopover.current.content, @"SNMenu");
+    SNExpect(menu != nil, "right-clicking the loaded profile photo opens a context menu");
+    NSArray<SNMenuItem *> *items = [menu valueForKey:@"_items"];
+    SNExpect(items.count == 1 && [items[0].title isEqualToString:@"Copy image"], "menu offers Copy image");
+
+    NSEvent * (^key)(unsigned short) = ^(unsigned short code) {
+        return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil
+                              characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
+    };
+    [menu keyDown:key(125)];
+    [menu keyDown:key(36)];
+    SNExpect(SNPopover.current == nil, "choosing Copy image closes the menu");
+
+    NSData *png = [pb dataForType:NSPasteboardTypePNG];
+    NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
+    SNExpect(png.length > 0 && tiff.length > 0, "copies both PNG and TIFF representations");
+    CGImageSourceRef imgSrc = png.length ? CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL) : NULL;
+    NSDictionary *props = imgSrc ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, NULL)) : nil;
+    if (imgSrc) CFRelease(imgSrc);
+    SNExpect([props[(__bridge id)kCGImagePropertyPixelWidth] intValue] == 16 && [props[(__bridge id)kCGImagePropertyPixelHeight] intValue] == 16,
+             "copied PNG preserves the photo's pixel dimensions");
+
+    // Control-click opens the same localized menu, and right-clicking outside dismisses it.
+    SNSetLanguage(@"pt-BR");
+    NSEvent *ctrlClick = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:centerInWindow modifierFlags:NSEventModifierFlagControl timestamp:0
+                                        windowNumber:shell.window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    [photo mouseDown:ctrlClick];
+    menu = (SNMenu *)FindViewNamed(SNPopover.current.content, @"SNMenu");
+    items = [menu valueForKey:@"_items"];
+    SNExpect(menu != nil && items.count == 1 && [items[0].title isEqualToString:@"Copiar imagem"], "Control-click opens pt-BR Copiar imagem");
+    [[SNOverlayHost hostForWindow:shell.window] rightMouseDown:rightClick];
+    SNExpect(SNPopover.current == nil, "right-clicking outside closes the menu");
+
+    [pb releaseGlobally];
+    SNSetImageFetcher(nil);
+    SNSetLanguage(@"en");
 }
 
 SN_SNAPSHOT(ProfilePanelRendersAsTheFlexpane) {

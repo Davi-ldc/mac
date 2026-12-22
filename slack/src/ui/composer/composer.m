@@ -1318,15 +1318,41 @@ static NSArray<NSArray *> *Runs(NSString *template, NSArray<NSString *> *names) 
 
 #pragma mark Keys
 
+static BOOL SNResponderBelongsToAnotherComposer(NSResponder *fr, SNComposer *selfComposer) {
+    if (![fr isKindOfClass:NSView.class]) return NO;
+    for (NSView *v = (NSView *)fr; v; v = v.superview) {
+        for (NSView *sub in v.subviews) {
+            if ([sub isKindOfClass:SNComposer.class] && sub != selfComposer && !sub.isHiddenOrHasHiddenAncestor) return YES;
+        }
+    }
+    return NO;
+}
+
 // ⌘O uploads to the composer being typed in, else to the conversation's (not a thread's).
+// ⌘V with a screenshot/image/file on the clipboard also attaches when focus isn't in another text field
+// (e.g. right after clicking a message or switching channels).
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
-    BOOL commandO = flags == NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"o"];
-    if (!commandO || self.hidden || !_conversationID) return [super performKeyEquivalent:event];
-    BOOL typingElsewhere = [self.window.firstResponder isKindOfClass:SNComposerTextView.class] && !_textView.isFocused;
-    if (_textView.isFocused || (!_threadTS && !typingElsewhere)) {
-        [self chooseFiles];
-        return YES;
+    if (flags != NSEventModifierFlagCommand || self.hidden || !_conversationID) return [super performKeyEquivalent:event];
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+    if ([key isEqualToString:@"o"]) {
+        BOOL typingElsewhere = [self.window.firstResponder isKindOfClass:SNComposerTextView.class] && !_textView.isFocused;
+        if (_textView.isFocused || (!_threadTS && !typingElsewhere)) {
+            [self chooseFiles];
+            return YES;
+        }
+    } else if ([key isEqualToString:@"v"] && !self.window.attachedSheet) {
+        NSResponder *fr = self.window.firstResponder;
+        BOOL inTextInput = [fr isKindOfClass:NSText.class] || [fr isKindOfClass:NSTextField.class];
+        if (!inTextInput && SNComposerPasteboardHasFilesOrImage(NSPasteboard.generalPasteboard)) {
+            BOOL inThisPane = [fr isKindOfClass:NSView.class] && self.superview && [(NSView *)fr isDescendantOf:self.superview];
+            if (inThisPane || (!_threadTS && !SNResponderBelongsToAnotherComposer(fr, self))) {
+                if ([self composerTextView:_textView pasteFilesFrom:NSPasteboard.generalPasteboard]) {
+                    [self focus];
+                    return YES;
+                }
+            }
+        }
     }
     return [super performKeyEquivalent:event];
 }

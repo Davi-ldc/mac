@@ -191,6 +191,94 @@ SN_TEST(ComposerTakesPastesAndDropsAsBrowsersHandThem) {
     [pasteboard releaseGlobally];
 }
 
+SN_TEST(ComposerPastesScreenshotsBrowserImagesAndValidatesEditPaste) {
+    NSData *pngBytes = [NSData dataWithContentsOfURL:[SNPublicFixture() URLByAppendingPathComponent:@"images/chart.png"]];
+    SNExpect(pngBytes.length > 0, "fixture chart.png loaded");
+
+    // 1. Browser "Copy Image": PNG + <img>-only HTML + bare image URL or whitespace string must paste as an image.
+    NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+    [pb clearContents];
+    [pb setString:@"   \n" forType:NSPasteboardTypeString];
+    [pb setData:pngBytes forType:NSPasteboardTypePNG];
+    SNExpect(SNComposerPasteboardHasFilesOrImage(pb) && SNComposerFilesFromPasteboard(pb).count == 1,
+             "whitespace-only string alongside PNG still pastes as image");
+
+    [pb clearContents];
+    [pb setString:@"https://cdn.example.com/photo.png" forType:NSPasteboardTypeString];
+    [pb setString:@"<meta charset='utf-8'><img src=\"https://cdn.example.com/photo.png\" alt=\"photo\">" forType:NSPasteboardTypeHTML];
+    [pb setData:pngBytes forType:NSPasteboardTypePNG];
+    SNExpect(SNComposerPasteboardHasFilesOrImage(pb) && SNComposerFilesFromPasteboard(pb).count == 1,
+             "browser Copy Image (PNG + <img> HTML + URL text) pastes as image");
+
+    // 2. TIFF converts cleanly via ImageIO to valid PNG; JPEG preserves .jpg directly.
+    NSData *tiffBytes = [[[NSImage alloc] initWithData:pngBytes] TIFFRepresentation];
+    [pb clearContents];
+    [pb setData:tiffBytes forType:NSPasteboardTypeTIFF];
+    NSArray<NSURL *> *tiffFiles = SNComposerFilesFromPasteboard(pb);
+    NSData *converted = tiffFiles.count ? [NSData dataWithContentsOfURL:tiffFiles[0]] : nil;
+    const uint8_t *hdr = converted.bytes;
+    SNExpect(tiffFiles.count == 1 && [tiffFiles[0].pathExtension isEqualToString:@"png"] &&
+                 converted.length > 8 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
+             "TIFF image converts via ImageIO to valid PNG");
+
+    NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:pngBytes];
+    NSData *jpegBytes = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor : @0.8}];
+    [pb clearContents];
+    [pb setData:jpegBytes forType:@"public.jpeg"];
+    NSArray<NSURL *> *jpgFiles = SNComposerFilesFromPasteboard(pb);
+    SNExpect(jpgFiles.count == 1 && [jpgFiles[0].lastPathComponent isEqualToString:@"image.jpg"],
+             "JPEG pasteboard image saves directly as image.jpg");
+
+    // 3. File reference URLs (Finder / macOS Screenshot thumbnail) resolve to real file path URLs with extensions.
+    NSURL *pic = LocalFile(@"shot.png", @"png");
+    NSURL *refURL = pic.fileReferenceURL;
+    if (refURL) {
+        [pb clearContents];
+        [pb writeObjects:@[ refURL ]];
+        NSArray<NSURL *> *resolved = SNComposerFilesFromPasteboard(pb);
+        SNExpect(resolved.count == 1 && !resolved[0].isFileReferenceURL && [resolved[0].lastPathComponent isEqualToString:@"shot.png"],
+                 "file reference URL resolves to path URL keeping real filename and extension");
+    }
+    [pb releaseGlobally];
+
+    // 4. SNComposerTextView advertises image/file types so Edit -> Paste and Cmd+V stay enabled when importsGraphics=NO.
+    SNFixtureSource *source = SNOpenFixture(SNPublicFixture());
+    NSString *channel;
+    SNComposer *composer = ComposerIn(source, NSMakeSize(848, 320), &channel);
+    [composer focus];
+    SNComposerTextView *tv = (SNComposerTextView *)composer.window.firstResponder;
+    SNExpect([tv isKindOfClass:SNComposerTextView.class], "focusing composer makes SNComposerTextView first responder");
+    NSArray<NSPasteboardType> *readable = tv.readablePasteboardTypes;
+    SNExpect([readable containsObject:NSPasteboardTypePNG] && [readable containsObject:NSPasteboardTypeTIFF] &&
+                 [readable containsObject:NSPasteboardTypeFileURL] && [readable containsObject:@"public.jpeg"],
+             "SNComposerTextView readablePasteboardTypes includes PNG, TIFF, JPEG, and FileURL");
+
+    // Save/restore generalPasteboard string if present so we test real Edit -> Paste validation + Cmd+V cleanly.
+    NSString *savedString = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    [NSPasteboard.generalPasteboard clearContents];
+    [NSPasteboard.generalPasteboard setData:pngBytes forType:NSPasteboardTypePNG];
+
+    NSMenuItem *pasteMenuItem = [[NSMenuItem alloc] initWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    SNExpect([tv validateUserInterfaceItem:pasteMenuItem],
+             "Edit -> Paste validates YES on SNComposerTextView when clipboard holds only a PNG");
+
+    // Cmd+V while textView is focused attaches the image immediately.
+    [composer focus];
+    NSEvent *cmdV = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                                    timestamp:1 windowNumber:composer.window.windowNumber context:nil characters:@"v"
+                  charactersIgnoringModifiers:@"v" isARepeat:NO keyCode:9];
+    SNExpect([tv performKeyEquivalent:cmdV] && Attached(source, channel).count == 1,
+             "Cmd+V in focused composer attaches pasted PNG image");
+
+    // Cmd+V when focus is NOT in a text field (e.g. window / message list) also attaches into the channel composer.
+    [composer.window makeFirstResponder:composer.window];
+    SNExpect([composer performKeyEquivalent:cmdV] && Attached(source, channel).count == 2,
+             "Cmd+V with non-text first responder attaches pasted PNG into active composer");
+
+    [NSPasteboard.generalPasteboard clearContents];
+    if (savedString) [NSPasteboard.generalPasteboard setString:savedString forType:NSPasteboardTypeString];
+}
+
 SN_SNAPSHOT(ComposerShowsTheDropOverlay) {
     SNFixtureSource *source = SNOpenFixture(SNPublicFixture());
     NSString *channel;

@@ -36,6 +36,11 @@
     if (outsideClick) outsideClick();
 }
 
+- (void)rightMouseDown:(NSEvent *)event {
+    void (^outsideClick)(void) = self.outsideClick;
+    if (outsideClick) outsideClick();
+}
+
 @end
 
 @implementation SNPanelView {

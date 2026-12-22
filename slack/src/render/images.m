@@ -237,3 +237,22 @@ void SNRetryFailedImages(void) {
 }
 
 @end
+
+BOOL SNCopyImageToPasteboard(CGImageRef image, NSPasteboard *pasteboard) {
+    if (!image || !pasteboard) return NO;
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    NSMutableData *png = [NSMutableData new];
+    CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)png, CFSTR("public.png"), 1, NULL);
+    if (destination) {
+        CGImageDestinationAddImage(destination, image, NULL);
+        BOOL finalized = CGImageDestinationFinalize(destination);
+        CFRelease(destination);
+        if (finalized && png.length) [item setData:png forType:NSPasteboardTypePNG];
+    }
+    NSImage *nsImage = [[NSImage alloc] initWithCGImage:image size:NSMakeSize(CGImageGetWidth(image), CGImageGetHeight(image))];
+    NSData *tiff = nsImage.TIFFRepresentation;
+    if (tiff.length) [item setData:tiff forType:NSPasteboardTypeTIFF];
+    if (!item.types.count) return NO;
+    [pasteboard clearContents];
+    return [pasteboard writeObjects:@[ item ]];
+}

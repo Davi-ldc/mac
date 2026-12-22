@@ -39,4 +39,7 @@ void SNRetryFailedImages(void);
 /// Loads still running; the snapshot harness waits for none.
 NSUInteger SNImageLoadsInFlight(void);
 
+/// Writes `image` onto `pasteboard` as PNG and TIFF (PNG for browsers and Electron, TIFF for AppKit).
+BOOL SNCopyImageToPasteboard(CGImageRef _Nullable image, NSPasteboard *pasteboard);
+
 NS_ASSUME_NONNULL_END
