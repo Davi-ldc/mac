@@ -90,9 +90,10 @@ CGEventFlags DKPasteModifier(NSString *bundleIdentifier, NSPasteboard *pasteboar
 }
 
 static CGEventRef RewritePaste(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
-    // The system turns off a tap it thinks is too slow; it stays on only while it is needed.
+    // The system turns off a tap it thinks is too slow. The same report also follows FollowPaste
+    // turning the tap off, even when it already was: turning it off again from here never ends.
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        CGEventTapEnable(pasteTap, terminalInFront);
+        if (terminalInFront) CGEventTapEnable(pasteTap, true);
         return event;
     }
     if (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) != kVK_ANSI_V) return event;

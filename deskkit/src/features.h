@@ -29,6 +29,8 @@ void DKStartScreenshotCopy(void);
 void DKStartSnapping(void);
 /// ctrl+option+cmd with the right shift sleeps the Mac, also while `pmset disablesleep` is on.
 void DKStartSleepShortcut(void);
+/// ctrl+option+cmd+b freezes the animated wallpaper and turns the keyboard light off, and back.
+void DKStartBatterySaver(void);
 /// fn+l toggles playback of the soundboard clip without typing 'l'.
 void DKStartSoundboard(void);
 /// True when a keyDown matches the fn+l soundboard trigger (fn + L with no other modifiers).
