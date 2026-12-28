@@ -73,6 +73,8 @@ size: device
 	test ! -d "$(DEV_APP)/Base.lproj/LaunchScreen.storyboardc" || { echo "FAIL: storyboard leaked"; exit 1; }; \
 	echo "Size & bundle invariants OK"
 
+# Weekly renewals change only the provisioning profile: xcodebuild swaps it into the bundle without
+# re-signing, which breaks the seal, so the bundle is rebuilt from scratch.
 install: test
 	@set -euo pipefail; \
 	test -n "$(INSTALL_TEAM)" || { echo "Usage: make install TEAM=<AppleTeamID> [BUNDLE_ID=<id>] [DEVICE=<UDID>]"; exit 1; }; \
@@ -82,7 +84,9 @@ install: test
 	fi; \
 	test -n "$$DEV_ID" || { echo "No single connected paired physical iPhone found; pass DEVICE=<UDID>"; exit 1; }; \
 	echo "Building signed Release app for $$DEV_ID (TEAM=$(INSTALL_TEAM), BUNDLE_ID=$(BUNDLE_ID))..."; \
+	rm -rf "$(DEV_APP)"; \
 	$(MAKE) device TEAM="$(INSTALL_TEAM)" DEVICE="$$DEV_ID" BUNDLE_ID="$(BUNDLE_ID)" BUILD="$(BUILD)"; \
+	codesign --verify --strict "$(DEV_APP)"; \
 	echo "Installing $(DEV_APP) onto $$DEV_ID..."; \
 	$(XCRUN) devicectl device install app --device "$$DEV_ID" "$(DEV_APP)" && \
 	$(XCRUN) devicectl device process launch --device "$$DEV_ID" "$(BUNDLE_ID)"

@@ -1,7 +1,7 @@
 # Callbacks routinely ignore the argument they are handed.
 CFLAGS = -Os -flto -fobjc-arc -Wall -Wextra -Wno-unused-parameter -Werror -mmacosx-version-min=14.4
 FRAMEWORKS = -framework AppKit -framework Carbon -framework ApplicationServices -framework Security \
-             -framework CoreText -framework ImageIO -framework QuartzCore
+             -framework CoreText -framework ImageIO -framework IOKit -framework QuartzCore
 # Inter, the picker's typeface, travels inside the binary (see theme.m).
 FONT = resources/InterVariable.ttf
 # Accessibility grants are tied to the signature. An ad-hoc signature changes with every

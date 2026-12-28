@@ -2,8 +2,8 @@
 // where the menu bar, the Dock and sidebars sample it like the real wallpaper.
 //
 // Environment hooks for power experiments: LIVEWALL_FRAME and LIVEWALL_ABOVE move the
-// window, LIVEWALL_KEEP_PLAYING=1 plays on while the Mac is left alone, and
-// LIVEWALL_STATS=1 reports what the renderer puts on screen.
+// window, LIVEWALL_KEEP_PLAYING=1 plays on while the Mac is left alone or in Low Power
+// Mode, and LIVEWALL_STATS=1 reports what the renderer puts on screen.
 
 #import "livewall.h"
 
@@ -45,7 +45,10 @@ int main(int argc, const char *argv[]) {
         [clock setHold:LWHoldPreroll active:NO];
 
         LWHandleControlSignals(clock);
-        if (!getenv("LIVEWALL_KEEP_PLAYING")) LWHoldWhileAway(clock);
+        if (!getenv("LIVEWALL_KEEP_PLAYING")) {
+            LWHoldWhileAway(clock);
+            LWHoldInLowPowerMode(clock);
+        }
         if (getenv("LIVEWALL_STATS")) LWReportStats(player.renderer);
         [app run];
         (void)activity;

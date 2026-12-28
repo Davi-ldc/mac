@@ -43,14 +43,16 @@ function run(argv) {
 }
 JS
 
-# The sleep shortcut lifts `pmset disablesleep` and puts it back, which takes root. One rule for
-# exactly those two commands lets it do so without a password, and nothing else.
-if ! sudo -n -l /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1; then
-  print -r -- "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1" > $ROOT/build/sudoers
+# Changing a power setting takes root, and two shortcuts do it: sleep lifts `pmset disablesleep` and
+# puts it back, and Low Power Mode is a setting of the battery and one of the charger. One rule for
+# exactly those commands lets them do so without a password, and nothing else. Asking sudo about one
+# command would not tell: it also says yes to what an administrator may do with a password.
+if ! sudo -n -l 2>/dev/null | grep -q lowpowermode; then
+  print -r -- "$USER ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep [01], /usr/bin/pmset -[bc] lowpowermode [01]" > $ROOT/build/sudoers
   # A file sudo cannot parse would lock sudo itself, so it is checked before it goes in.
   /usr/sbin/visudo -cf $ROOT/build/sudoers >/dev/null &&
     sudo install -m 0440 -o root -g wheel $ROOT/build/sudoers /etc/sudoers.d/deskkit ||
-    echo "no sudo rule installed: the sleep shortcut cannot lift disablesleep"
+    echo "no sudo rule installed: the sleep and Low Power Mode shortcuts cannot change power settings"
 fi
 
 cat > $AGENT <<PLIST

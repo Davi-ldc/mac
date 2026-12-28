@@ -16,6 +16,8 @@ typedef NS_OPTIONS(uint8_t, LWHold) {
     LWHoldHidden = 1 << 2,
     /// Nobody has touched the Mac for a while.
     LWHoldAway = 1 << 3,
+    /// macOS is in Low Power Mode.
+    LWHoldLowPower = 1 << 4,
 };
 
 /// The playback clock. Only the main thread changes it; feed queues read its time.
@@ -75,6 +77,8 @@ void LWHandleControlSignals(LWClock *clock);
 
 /// Freezes the wallpaper while nobody is at the Mac.
 void LWHoldWhileAway(LWClock *clock);
+/// Freezes the wallpaper while macOS is in Low Power Mode, whoever turned it on.
+void LWHoldInLowPowerMode(LWClock *clock);
 
 /// Reports to stderr what the renderer actually put on screen: frame rate, dropped
 /// frames and how many frames went straight to the display instead of a GPU composite.
